@@ -65,18 +65,46 @@
       'Rest / Recovery'
     ];
 
-    const DEFAULT_TAXONOMY = [
-      'Dals, Legumes & Curries',
-      'Breads & Bases',
-      'Vegetables & Sabzis',
-      'Fruits & Raw Salads',
-      'Street Food & Snacks',
-      'Dairy, Drinks & Condiments',
-      'Traditional Sweets & Treats',
-      'Quick Meals & Fast Food',
-      'Curated Meals',
-      'Custom Additions'
-    ];
+    const CATEGORY_PREFIX_MAP = {
+      'Dals & Legumes': 'DL',
+      'Vegetables & Sabzis': 'VS',
+      'Paneer & Soy Mains': 'PN',
+      'Breakfast & Tiffin': 'BF',
+      'Breads & Bases': 'BR',
+      'Dairy & Protein Staples': 'DP',
+      'Rusks, Biscuits & Snacks': 'SN',
+      'Produce, Condiments & Oils': 'PC',
+      'Outside & Street Food': 'OS',
+      'Sweets & Treats': 'SW'
+    };
+
+    const PREFIX_CATEGORY_MAP = Object.fromEntries(
+      Object.entries(CATEGORY_PREFIX_MAP).map(([cat, pre]) => [pre, cat])
+    );
+
+    const CATEGORY_STAPLE_MAP = {
+      'Dals & Legumes': 'dal',
+      'Vegetables & Sabzis': 'sabzi',
+      'Paneer & Soy Mains': 'paneer',
+      'Breakfast & Tiffin': 'breakfast',
+      'Breads & Bases': 'roti'
+    };
+
+    const DEFAULT_TAXONOMY = Object.keys(CATEGORY_PREFIX_MAP);
+
+    function getNextRowIdForCategory(dbArray, categoryName) {
+      const prefix = CATEGORY_PREFIX_MAP[categoryName];
+      if (!prefix) return 'Custom';
+      let maxNum = 0;
+      (dbArray || []).forEach(item => {
+        const rid = (item.rowId || '').trim().toUpperCase();
+        if (rid.startsWith(prefix + '-')) {
+          const num = parseInt(rid.slice(prefix.length + 1), 10);
+          if (!isNaN(num) && num > maxNum) maxNum = num;
+        }
+      });
+      return `${prefix}-${String(maxNum + 1).padStart(2, '0')}`;
+    }
 
     const TDEE_MODES = [
       { id: 'rest', label: 'Rest Baseline (2,100)', kcal: 2100 },
@@ -210,37 +238,59 @@
 const [masterDbSearch, setMasterDbSearch] = useState('');
       const [masterDbCatFilter, setMasterDbCatFilter] = useState('All');
       const [sortConfig, setSortConfig] = useState({ key: 'rowId', direction: 'asc' });
-const STAPLE_KEYS = [
-  { id: 'roti', label: 'Roti / Phulka', defaultOn: true },
-  { id: 'dal', label: 'Dal', defaultOn: true },
-  { id: 'sabzi', label: 'Green Sabzi', defaultOn: true },
-  { id: 'soya', label: 'Soya Chunks', defaultOn: true },
-  { id: 'paneer', label: 'Raw Paneer', defaultOn: true },
-  { id: 'dahi', label: 'Dahi / Curd', defaultOn: true },
-  { id: 'sattu', label: 'Sattu', defaultOn: true },
-  { id: 'milk', label: 'Milk', defaultOn: true },
-  { id: 'bread', label: 'Bread', defaultOn: false },
-  { id: 'butter', label: 'Amul Butter', defaultOn: false },
-  { id: 'cheese', label: 'Cheese Slice', defaultOn: false },
-];
+      const STAPLE_KEYS = [
+        { id: 'roti', label: 'Roti / Phulka', defaultOn: true, hasVariant: true },
+        { id: 'dal', label: 'Dal', defaultOn: true, hasVariant: true },
+        { id: 'sabzi', label: 'Sabzi', defaultOn: true, hasVariant: true },
+        { id: 'soya', label: 'Soya Chunks', defaultOn: true, hasVariant: false },
+        { id: 'paneer', label: 'Paneer', defaultOn: true, hasVariant: true },
+        { id: 'dahi', label: 'Dahi / Curd', defaultOn: true, hasVariant: true },
+        { id: 'sattu', label: 'Sattu', defaultOn: true, hasVariant: false },
+        { id: 'milk', label: 'Milk', defaultOn: true, hasVariant: true },
+        { id: 'bread', label: 'Bread', defaultOn: false, hasVariant: true },
+        { id: 'butter', label: 'Amul Butter', defaultOn: false, hasVariant: false },
+        { id: 'cheese', label: 'Cheese Slice', defaultOn: false, hasVariant: true },
+      ];
 
-const [pantryStock, setPantryStock] = useState(() => {
-  const saved = localStorage.getItem('sf400_staple_stock');
-  if (saved) {
-    try { return JSON.parse(saved); } catch (e) {}
-  }
-  return STAPLE_KEYS.reduce((acc, s) => ({ ...acc, [s.id]: s.defaultOn }), {});
-});
+      const [pantryStock, setPantryStock] = useState(() => {
+        const saved = localStorage.getItem('sf400_staple_stock');
+        if (saved) {
+          try { return JSON.parse(saved); } catch (e) {}
+        }
+        return STAPLE_KEYS.reduce((acc, s) => ({ ...acc, [s.id]: s.defaultOn }), {});
+      });
 
-const [suggestTargetWindow, setSuggestTargetWindow] = useState('Meal 7');
+      // Stored active item IDs for each staple variant
+      const [activeVariants, setActiveVariants] = useState(() => {
+        const saved = localStorage.getItem('sf400_active_variants');
+        if (saved) {
+          try { return JSON.parse(saved); } catch (e) {}
+        }
+        return { roti: '', dal: '', sabzi: '', paneer: '', dahi: '', milk: '', bread: '', cheese: '' };
+      });
 
-useEffect(() => {
-  localStorage.setItem('sf400_staple_stock', JSON.stringify(pantryStock));
-}, [pantryStock]);
+      const [openPopoverId, setOpenPopoverId] = useState(null);
+      const [popoverSearch, setPopoverSearch] = useState('');
+      const [suggestTargetWindow, setSuggestTargetWindow] = useState('Meal 7');
 
-const toggleStaple = (id) => {
-  setPantryStock(prev => ({ ...prev, [id]: !prev[id] }));
-};
+      useEffect(() => {
+        localStorage.setItem('sf400_staple_stock', JSON.stringify(pantryStock));
+      }, [pantryStock]);
+
+      useEffect(() => {
+        localStorage.setItem('sf400_active_variants', JSON.stringify(activeVariants));
+      }, [activeVariants]);
+
+      const toggleStaple = (id) => {
+        setPantryStock(prev => ({ ...prev, [id]: !prev[id] }));
+      };
+
+      const selectStapleVariant = (stapleId, itemId) => {
+        setActiveVariants(prev => ({ ...prev, [stapleId]: itemId }));
+        setOpenPopoverId(null);
+        setPopoverSearch('');
+      };
+
       const [selectedDbItem, setSelectedDbItem] = useState(null);
       const [inputMode, setInputMode] = useState('mass');
       const [inputValue, setInputValue] = useState('100.0');
@@ -507,11 +557,11 @@ const toggleStaple = (id) => {
       const [editingRowId, setEditingRowId] = useState(null);
       const [editDraft, setEditDraft] = useState({});
 
-      // Custom Extrapolator State
-      const [customEntry, setCustomEntry] = useState({
+      // Custom Extrapolator State (1:1 Auto Row-ID & Category Sync)
+      const [customEntry, setCustomEntry] = useState(() => ({
         name: '',
-        rowId: 'Custom',
-        category: 'Dals, Legumes & Curries',
+        rowId: getNextRowIdForCategory(masterDb, 'Dals & Legumes'),
+        category: 'Dals & Legumes',
         targetStorageMode: '100g', // '100g', '100ml', 'unit'
         sourceRefQty: '100.0',
         consumedNowQty: '100.0',
@@ -520,7 +570,7 @@ const toggleStaple = (id) => {
         carbs: '',
         fat: '',
         source: 'SF-400 scale verified'
-      });
+      }));
 
       useEffect(() => {
         localStorage.setItem('protocol_v4_archive', JSON.stringify(daysArchive));
@@ -775,10 +825,16 @@ const toggleStaple = (id) => {
         if (!customEntry.name.trim()) { alert('Enter a food name first.'); return; }
         const baseUnitLabel = customEntry.targetStorageMode === 'unit' ? '1 pc / unit' : customEntry.targetStorageMode;
 
+        const chosenCat = customEntry.category || 'Dals & Legumes';
+        const resolvedRowId = (customEntry.rowId && customEntry.rowId !== 'Custom')
+          ? customEntry.rowId.trim().toUpperCase()
+          : getNextRowIdForCategory(masterDb, chosenCat);
+
         const newDbRow = {
           id: `db-${Date.now()}`,
-          rowId: customEntry.rowId || `Custom`,
-          category: customEntry.category || 'Custom Additions',
+          rowId: resolvedRowId,
+          category: chosenCat,
+          stapleTag: CATEGORY_STAPLE_MAP[chosenCat] || null,
           name: customEntry.name.trim(),
           baseUnit: baseUnitLabel,
           mode: customEntry.targetStorageMode,
@@ -791,10 +847,11 @@ const toggleStaple = (id) => {
           source: `${customEntry.source || 'SF-400 scale verified'} ${customEntry.targetStorageMode !== 'unit' ? `(Extrapolated from ${extrapolatedDbPreview.refQty}${customEntry.targetStorageMode === '100ml' ? 'ml' : 'g'})` : ''}`
         };
 
-        setMasterDb(prev => insertRowInOrder(prev, newDbRow));
+        const nextDb = insertRowInOrder(masterDb, newDbRow);
+        setMasterDb(nextDb);
         setSelectedDbItem(newDbRow);
         setCustomEntry({
-          name: '', rowId: 'Custom', category: customEntry.category,
+          name: '', rowId: getNextRowIdForCategory(nextDb, chosenCat), category: chosenCat,
           targetStorageMode: '100g', sourceRefQty: '100.0', consumedNowQty: '100.0',
           kcal: '', protein: '', carbs: '', fat: '', source: 'SF-400 scale verified'
         });
@@ -822,7 +879,7 @@ const toggleStaple = (id) => {
           handleSaveCustomToMasterDbOnly();
         } else {
           setCustomEntry({
-            name: '', rowId: 'Custom', category: customEntry.category,
+            name: '', rowId: getNextRowIdForCategory(masterDb, customEntry.category), category: customEntry.category,
             targetStorageMode: '100g', sourceRefQty: '100.0', consumedNowQty: '100.0',
             kcal: '', protein: '', carbs: '', fat: '', source: 'SF-400 scale verified'
           });
@@ -881,10 +938,26 @@ const toggleStaple = (id) => {
           if (actionType === 'db_only' || actionType === 'log_and_db') {
             const isGrams = qtyStr.toLowerCase().includes('g') && parsedMass > 0;
             const ratio = isGrams ? (100.0 / parsedMass) : 1.0;
+            const rawTag = parts[6] ? parts[6].trim().toUpperCase() : '';
+            const prefixMatch = rawTag.match(/^([A-Z]{2})(?:-(\d+))?$/);
+            let resolvedCat = 'Produce, Condiments & Oils';
+            let explicitRowId = null;
+
+            if (prefixMatch && PREFIX_CATEGORY_MAP[prefixMatch[1]]) {
+              resolvedCat = PREFIX_CATEGORY_MAP[prefixMatch[1]];
+              if (prefixMatch[2]) {
+                explicitRowId = `${prefixMatch[1]}-${prefixMatch[2].padStart(2, '0')}`;
+              }
+            } else if (rawTag && CATEGORY_PREFIX_MAP[parts[6].trim()]) {
+              resolvedCat = parts[6].trim();
+            }
+
             newDbRows.push({
               id: `db-pipe-${now}-${idx}`,
-              rowId: 'Custom',
-              category: 'Custom Additions',
+              rowId: explicitRowId,
+              _pendingCategory: resolvedCat,
+              category: resolvedCat,
+              stapleTag: CATEGORY_STAPLE_MAP[resolvedCat] || null,
               name,
               baseUnit: isGrams ? '100g' : qtyStr,
               mode: isGrams ? '100g' : 'unit',
@@ -907,12 +980,14 @@ const toggleStaple = (id) => {
           }));
         }
 
-        // Commit all new DB rows together
+        // Commit all new DB rows together with sequential incremental Row IDs
         if (newDbRows.length > 0) {
           setMasterDb(prev => {
             let updated = [...prev];
             newDbRows.forEach(row => {
-              updated = insertRowInOrder(updated, row);
+              const finalRowId = row.rowId || getNextRowIdForCategory(updated, row.category);
+              const { _pendingCategory, ...cleanRow } = row;
+              updated = insertRowInOrder(updated, { ...cleanRow, rowId: finalRowId });
             });
             return updated;
           });
@@ -1023,28 +1098,55 @@ const toggleStaple = (id) => {
           items: (base.items || []).map(item => {
             if (item.id !== itemId) return item;
 
-            // Allow the field to be temporarily empty so the leading digit can be deleted
+            const cleanItemName = (item.name || '').trim().toLowerCase();
+            const dbMatch = masterDb.find(db => (db.name || '').trim().toLowerCase() === cleanItemName);
+
+            // Preserve original non-zero base rates before any clearing occurs so deleting digits never wipes the divisor
+            let cachedRates = item._cachedBaseRates;
+            if (!cachedRates && (item.kcal > 0 || item.protein > 0 || item.carbs > 0 || item.fat > 0)) {
+              if (item.units !== undefined && item.units > 0) {
+                cachedRates = {
+                  mode: 'unit',
+                  kcal: item.kcal / item.units,
+                  protein: item.protein / item.units,
+                  carbs: item.carbs / item.units,
+                  fat: item.fat / item.units,
+                  unitMassG: dbMatch?.unitMassG || (item.massG ? item.massG / item.units : null)
+                };
+              } else if (item.massG && item.massG > 0) {
+                cachedRates = {
+                  mode: '100g',
+                  kcal: (item.kcal / item.massG) * 100,
+                  protein: (item.protein / item.massG) * 100,
+                  carbs: (item.carbs / item.massG) * 100,
+                  fat: (item.fat / item.massG) * 100
+                };
+              }
+            }
+
+            // Allow the field to be temporarily empty while preserving cached base rates
             if (rawInput === '' || rawInput === null) {
-              return { ...item, _rawPortionInput: '', kcal: 0, protein: 0, carbs: 0, fat: 0 };
+              return { ...item, _cachedBaseRates: cachedRates, _rawPortionInput: '', kcal: 0, protein: 0, carbs: 0, fat: 0 };
             }
 
             const val = parseFloat(rawInput);
             if (isNaN(val) || val < 0) return item;
 
-            const cleanItemName = (item.name || '').trim().toLowerCase();
-            const dbMatch = masterDb.find(db => (db.name || '').trim().toLowerCase() === cleanItemName);
-            const isUnitItem = dbMatch ? dbMatch.mode === 'unit' : (item.massG === null || item.isUnit);
+            // Keep mass-logged items in mass mode unless explicitly logged as units or lacking massG
+            const isUnitItem = item.units !== undefined || item.isUnit === true || (item.massG === null && dbMatch?.mode === 'unit');
 
             if (isUnitItem) {
-              const baseKcal = dbMatch ? dbMatch.kcal : (item.kcal / (item.units || 1));
-              const baseP = dbMatch ? dbMatch.protein : (item.protein / (item.units || 1));
-              const baseC = dbMatch ? dbMatch.carbs : (item.carbs / (item.units || 1));
-              const baseF = dbMatch ? dbMatch.fat : (item.fat / (item.units || 1));
-              const unitWeight = dbMatch?.unitMassG || item.unitMassG || null;
+              const baseKcal = dbMatch?.mode === 'unit' ? dbMatch.kcal : (cachedRates?.kcal || 0);
+              const baseP = dbMatch?.mode === 'unit' ? dbMatch.protein : (cachedRates?.protein || 0);
+              const baseC = dbMatch?.mode === 'unit' ? dbMatch.carbs : (cachedRates?.carbs || 0);
+              const baseF = dbMatch?.mode === 'unit' ? dbMatch.fat : (cachedRates?.fat || 0);
+              const unitWeight = dbMatch?.unitMassG || cachedRates?.unitMassG || item.unitMassG || null;
 
               return {
                 ...item,
+                _cachedBaseRates: cachedRates,
                 units: val,
+                isUnit: true,
                 massG: unitWeight ? Number((val * unitWeight).toFixed(1)) : null,
                 _rawPortionInput: rawInput,
                 refUnit: `${val} pc(s)${unitWeight ? ` (~${(val * unitWeight).toFixed(0)}g)` : ''}`,
@@ -1056,15 +1158,33 @@ const toggleStaple = (id) => {
             }
 
             // Standard mass-based items (grams / ml)
-            const baseG = dbMatch?.baseQty || 100.0;
-            const refKcal = dbMatch ? dbMatch.kcal : ((item.kcal / (item.massG || 100)) * 100);
-            const refP = dbMatch ? dbMatch.protein : ((item.protein / (item.massG || 100)) * 100);
-            const refC = dbMatch ? dbMatch.carbs : ((item.carbs / (item.massG || 100)) * 100);
-            const refF = dbMatch ? dbMatch.fat : ((item.fat / (item.massG || 100)) * 100);
+            let refKcal = 0, refP = 0, refC = 0, refF = 0, baseG = 100.0;
+            if (dbMatch) {
+              if (dbMatch.mode === 'unit' && dbMatch.unitMassG) {
+                baseG = dbMatch.unitMassG;
+                refKcal = dbMatch.kcal;
+                refP = dbMatch.protein;
+                refC = dbMatch.carbs;
+                refF = dbMatch.fat;
+              } else {
+                baseG = dbMatch.baseQty || 100.0;
+                refKcal = dbMatch.kcal;
+                refP = dbMatch.protein;
+                refC = dbMatch.carbs;
+                refF = dbMatch.fat;
+              }
+            } else if (cachedRates) {
+              refKcal = cachedRates.kcal;
+              refP = cachedRates.protein;
+              refC = cachedRates.carbs;
+              refF = cachedRates.fat;
+            }
+
             const ratio = val / baseG;
 
             return {
               ...item,
+              _cachedBaseRates: cachedRates,
               massG: val,
               _rawPortionInput: rawInput,
               refUnit: `${val.toFixed(1)}g`,
@@ -1164,11 +1284,33 @@ const toggleStaple = (id) => {
       };
 
       const handleUnpackPresetToWindow = (preset) => {
-        const unpackedItems = preset.items.map((item, idx) => ({
-          ...item,
-          id: `unpacked-${Date.now()}-${idx}`,
-          mealWindow: selectedMealWindow
-        }));
+        const unpackedItems = preset.items.map((item, idx) => {
+          let cachedRates = null;
+          if (item.units !== undefined && item.units > 0) {
+            cachedRates = {
+              mode: 'unit',
+              kcal: item.kcal / item.units,
+              protein: item.protein / item.units,
+              carbs: item.carbs / item.units,
+              fat: item.fat / item.units,
+              unitMassG: item.massG ? item.massG / item.units : null
+            };
+          } else if (item.massG && item.massG > 0) {
+            cachedRates = {
+              mode: '100g',
+              kcal: (item.kcal / item.massG) * 100,
+              protein: (item.protein / item.massG) * 100,
+              carbs: (item.carbs / item.massG) * 100,
+              fat: (item.fat / item.massG) * 100
+            };
+          }
+          return {
+            ...item,
+            _cachedBaseRates: cachedRates,
+            id: `unpacked-${Date.now()}-${idx}`,
+            mealWindow: selectedMealWindow
+          };
+        });
         updateCurrentDay(base => ({ ...base, items: [...(base.items || []), ...unpackedItems] }));
       };
 
@@ -1859,21 +2001,19 @@ ${trailingRows}
                 </div>
               </div>
 
-      {/* Dynamic Modular Staple-Aware Evening Engine */}
+      {/* Dynamic Modular Staple Engine with Searchable In-Pill Popovers */}
               {dailyTotals.remainingKcalRunway > 0 && (() => {
                 const remK = dailyTotals.remainingKcalRunway;
                 const remP = Math.max(0, protocolRules.proteinFloor - dailyTotals.protein);
 
-                // Safe macro extractor for any DB item handling both mass & unit modes
+                // Helper to calculate exact macros whether stored per 100g/ml or unit
                 const getItemMacros = (item, qty, isUnits = false) => {
                   if (!item) return { kcal: 0, p: 0, c: 0, f: 0, portionStr: '0g' };
                   const isUnitMode = item.mode === 'unit';
-                  
                   if (isUnits) {
-                    const unitG = item.unitMassG || 28.0; // fallback slice/pc weight
-                    const effectiveG = isUnitMode ? qty : (qty * unitG);
+                    const unitG = item.unitMassG || 28.0;
                     const div = isUnitMode ? 1.0 : (item.baseQty || 100.0);
-                    const mult = isUnitMode ? qty : effectiveG;
+                    const mult = isUnitMode ? qty : (qty * unitG);
                     return {
                       kcal: Number(((mult * item.kcal) / div).toFixed(1)),
                       p: Number(((mult * item.protein) / div).toFixed(1)),
@@ -1893,36 +2033,47 @@ ${trailingRows}
                   }
                 };
 
-                // Dynamic matcher: finds highest protein density item matching keywords
-                const findBestFood = (keywords, excludeWords = ['matar', 'curry', 'gravy', 'tadka']) => {
-                  const matches = masterDb.filter(d => {
-                    const n = (d.name || '').toLowerCase();
-                    const hasKey = keywords.some(k => n.includes(k.toLowerCase()));
-                    const isExcluded = excludeWords.some(e => n.includes(e.toLowerCase()));
-                    return hasKey && !isExcluded;
-                  });
-                  if (matches.length === 0) return null;
-                  // Sort by protein density (highest P per kcal first)
-                  return matches.sort((a, b) => ((b.protein || 0) / (b.kcal || 1)) - ((a.protein || 0) / (a.kcal || 1)))[0];
+                // Strict, zero-bleed variant pools powered by explicit stapleTag metadata
+                const variantPools = {
+                  roti: masterDb.filter(d => d.stapleTag === 'roti'),
+                  sabzi: masterDb.filter(d => d.stapleTag === 'sabzi'),
+                  dal: masterDb.filter(d => d.stapleTag === 'dal'),
+                  paneer: masterDb.filter(d => d.stapleTag === 'paneer'),
+                  dahi: masterDb.filter(d => d.stapleTag === 'dahi'),
+                  milk: masterDb.filter(d => d.stapleTag === 'milk'),
+                  bread: masterDb.filter(d => d.stapleTag === 'bread'),
+                  cheese: masterDb.filter(d => d.stapleTag === 'cheese')
                 };
 
-                const dbRoti = findBestFood(['phulka', 'dry roti']) || { name: 'Plain Phulka / Dry Roti', kcal: 100, protein: 2.6, carbs: 19.5, fat: 0.5, mode: 'unit', baseQty: 1 };
-                const dbDal = findBestFood(['toor dal', 'arhar', 'dal'], ['tadka']) || findBestFood(['dal']) || { name: 'Cooked Dal', kcal: 80, protein: 5.3, carbs: 12.0, fat: 1.0, mode: '100g', baseQty: 100 };
-                const dbSabzi = findBestFood(['bhindi', 'lauki', 'sabzi', 'gobhi']) || { name: 'Home Green Sabzi', kcal: 65, protein: 2.0, carbs: 7.0, fat: 3.0, mode: '100g', baseQty: 100 };
-                const dbSoya = findBestFood(['soya chunks', 'soya granules']) || { name: 'Dry Soya Chunks', kcal: 345, protein: 52.0, carbs: 33.0, fat: 0.5, mode: '100g', baseQty: 100 };
-                // Automatically selects Milky Mist High Protein Paneer if present, otherwise Raw Dairy Paneer
-                const dbPaneer = findBestFood(['paneer'], ['matar', 'curry', 'masala', 'bhurji']) || { name: 'Raw Paneer', kcal: 265, protein: 18.3, carbs: 3.5, fat: 20.0, mode: '100g', baseQty: 100 };
-                const dbDahi = findBestFood(['masti dahi', 'dahi', 'curd']) || { name: 'Amul Masti Dahi', kcal: 65, protein: 4.0, carbs: 4.6, fat: 3.5, mode: '100g', baseQty: 100 };
-                const dbSattu = findBestFood(['sattu']) || { name: 'Chana Sattu', kcal: 390, protein: 24.0, carbs: 58.0, fat: 5.0, mode: '100g', baseQty: 100 };
-                // Automatically selects Promilk if in DB, otherwise LiveLite / Toned Milk
-                const dbMilk = findBestFood(['promilk', 'high protein milk']) || findBestFood(['livelite', 'double toned', 'toned milk', 'milk']) || { name: 'Double Toned Milk', kcal: 47, protein: 3.3, carbs: 5.0, fat: 1.5, mode: '100ml', baseQty: 100 };
-                const dbBread = findBestFood(['atta bread', 'zero maida', 'brown bread', 'bread']) || { name: 'Atta Bread', kcal: 245, protein: 9.0, carbs: 46.0, fat: 2.5, mode: '100g', baseQty: 100, unitMassG: 28 };
-                const dbCheese = findBestFood(['cheese slice', 'cheese']) || { name: 'Cheese Slice', kcal: 63, protein: 3.8, carbs: 0.4, fat: 5.2, mode: 'unit', baseQty: 1 };
-                const dbButter = findBestFood(['butter', 'amul butter']) || { name: 'Amul Butter', kcal: 72, protein: 0.1, carbs: 0.1, fat: 8.0, mode: '100g', baseQty: 10 };
+                // Helper to resolve user's selected variant or pick a clean default
+                const getResolvedStaple = (stapleId, pool, fallbackMatchers = []) => {
+                  const savedId = activeVariants[stapleId];
+                  if (savedId) {
+                    const found = pool.find(d => d.id === savedId);
+                    if (found) return found;
+                  }
+                  for (const m of fallbackMatchers) {
+                    const matched = pool.find(d => (d.name || '').toLowerCase().includes(m.toLowerCase()));
+                    if (matched) return matched;
+                  }
+                  return pool[0] || null;
+                };
+
+                // Resolved Food Entities based on your fridge picks
+                const dbRoti = getResolvedStaple('roti', variantPools.roti, ['wheat roti', 'multigrain']) || { name: 'Home Wheat Roti (Gram Basis)', kcal: 260.9, protein: 9.13, carbs: 54.0, fat: 0, mode: '100g', baseQty: 100, unitMassG: 35 };
+                const dbSabzi = getResolvedStaple('sabzi', variantPools.sabzi, ['aloo tamatar', 'bhindi', 'aloo gajar', 'aloo gobhi']) || { name: 'Aloo Tamatar Sabzi (Home-Style NONG)', kcal: 75.0, protein: 1.5, carbs: 12.0, fat: 2.3, mode: '100g', baseQty: 100 };
+                const dbDal = getResolvedStaple('dal', variantPools.dal, ['arhar', 'toor', 'moong', 'dal']) || { name: 'Cooked Dal', kcal: 80, protein: 5.3, carbs: 12.0, fat: 1.0, mode: '100g', baseQty: 100 };
+                const dbPaneer = getResolvedStaple('paneer', variantPools.paneer, ['milky mist', 'raw dairy paneer', 'kadhai', 'bhurji']) || { name: 'Raw Dairy Paneer', kcal: 265, protein: 18.5, carbs: 2.5, fat: 20.8, mode: '100g', baseQty: 100 };
+                const dbDahi = getResolvedStaple('dahi', variantPools.dahi, ['masti', 'curd', 'dahi']) || { name: 'Amul Masti Dahi (Toned Milk)', kcal: 53, protein: 3.0, carbs: 3.5, fat: 3.0, mode: '100g', baseQty: 100 };
+                const dbMilk = getResolvedStaple('milk', variantPools.milk, ['livelite', 'promilk', 'cow milk']) || { name: 'Mother Dairy LiveLite Milk (Double Toned)', kcal: 47, protein: 3.3, carbs: 5.0, fat: 1.5, mode: '100ml', baseQty: 100 };
+                const dbBread = getResolvedStaple('bread', variantPools.bread, ['zero maida', 'english oven', 'harvest gold']) || { name: 'Britannia Zero Maida Atta Bread', kcal: 245, protein: 7.9, carbs: 51.1, fat: 2.0, mode: '100g', baseQty: 100, unitMassG: 28 };
+                const dbSoya = masterDb.find(d => d.stapleTag === 'soya') || { name: 'Soya Chunks (Dry Granules/Chunks)', kcal: 316, protein: 52.9, carbs: 31.7, fat: 0.9, mode: '100g', baseQty: 100 };
+                const dbSattu = masterDb.find(d => d.stapleTag === 'sattu') || { name: 'Rajdhani Chana Sattu', kcal: 411, protein: 23.0, carbs: 61.8, fat: 7.7, mode: '100g', baseQty: 100 };
+                const dbCheese = getResolvedStaple('cheese', variantPools.cheese, ['dlecta', 'mother dairy cheese']) || { name: 'Dlecta Processed Cheese Slice', kcal: 56, protein: 3.3, carbs: 0.8, fat: 4.4, mode: 'unit', baseQty: 1, unitMassG: 20 };
+                const dbButter = masterDb.find(d => (d.name || '').toLowerCase().includes('butter') && !(d.name || '').toLowerCase().includes('bhaji')) || { name: 'Amul Butter', kcal: 72, protein: 0.1, carbs: 0.1, fat: 8.0, mode: '100g', baseQty: 10 };
 
                 const cards = [];
 
-                // Helper to add calculated card
                 const pushCard = (id, title, desc, rawItems) => {
                   let totK = 0, totP = 0, totC = 0, totF = 0;
                   const resolvedItems = rawItems.map(it => {
@@ -1941,9 +2092,8 @@ ${trailingRows}
                   let items = [];
                   let kLeft = remK;
                   const rotis = kLeft >= 400 ? 2 : 1;
-                  const rotiM = getItemMacros(dbRoti, rotis, true);
                   items.push({ food: dbRoti, qty: rotis, isUnits: true });
-                  kLeft -= rotiM.kcal;
+                  kLeft -= getItemMacros(dbRoti, rotis, true).kcal;
 
                   if (pantryStock.dal && kLeft >= 120) {
                     items.push({ food: dbDal, qty: 150, isUnits: false });
@@ -1966,7 +2116,7 @@ ${trailingRows}
                   pushCard('thali', 'Traditional Cooked Thali', 'Cooked grain & pulse base with targeted protein bridge', items);
                 }
 
-                // 2. High-Protein Sattu Ghol / Shake
+                // 2. High-Protein Sattu Ghol
                 if (pantryStock.sattu && (pantryStock.dahi || pantryStock.milk)) {
                   let items = [];
                   let kLeft = remK;
@@ -1984,7 +2134,7 @@ ${trailingRows}
                   pushCard('sattu', 'Sattu High-Protein Ghol', 'Rapid satiety bridge covering remaining floor gap', items);
                 }
 
-                // 3. Raw / High-Protein Paneer Plate
+                // 3. Raw / Custom Paneer Plate
                 if (pantryStock.paneer) {
                   let items = [];
                   let kLeft = remK;
@@ -2023,12 +2173,10 @@ ${trailingRows}
                   pushCard('soya', 'Pan-Toasted Soya Bowl', 'Max lean protein density to lock the floor with minimal calories', items);
                 }
 
-                // 5. Toast, Cheese & Protein Bridge (Correct mass & slice scaling)
+                // 5. Toast, Cheese & Dairy Bridge
                 if (pantryStock.bread && (pantryStock.cheese || pantryStock.paneer || pantryStock.milk)) {
                   let items = [];
                   let kLeft = remK;
-                  
-                  // 2 Slices of bread
                   items.push({ food: dbBread, qty: 2, isUnits: true });
                   kLeft -= getItemMacros(dbBread, 2, true).kcal;
 
@@ -2048,12 +2196,10 @@ ${trailingRows}
                   pushCard('toast', 'Cheese Toast & Protein Bridge', 'Warm comfort carbs backed by dairy protein and calcium', items);
                 }
 
-                // Log helper committing directly to suggestTargetWindow
                 const logMealOption = (itemsList) => {
                   const targetWin = suggestTargetWindow || selectedMealWindow || 'Meal 7';
                   const newLogItems = itemsList.map((it, idx) => {
                     const isUnit = it.isUnits || it.food.mode === 'unit';
-                    const unitG = it.food.unitMassG || 28;
                     return {
                       id: `suggest-${Date.now()}-${idx}`,
                       mealWindow: targetWin,
@@ -2078,11 +2224,11 @@ ${trailingRows}
 
                 return (
                   <div className="mt-4 bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 space-y-3">
-                    <details className="text-xs text-slate-300" open>
+                    <details className="text-xs text-slate-300">
                       <summary className="cursor-pointer font-semibold text-emerald-400 select-none flex items-center justify-between">
                         <span>🍽 Smart Evening Pairings ({remK.toFixed(0)} kcal runway | {remP > 0 ? `${remP.toFixed(1)}g P to floor` : 'Floor cleared ✓'})</span>
                         <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-                          <span className="text-[10px] text-slate-400 font-mono">Target Window:</span>
+                          <span className="text-[10px] text-slate-400 font-mono">Target:</span>
                           <select
                             value={suggestTargetWindow}
                             onChange={(e) => setSuggestTargetWindow(e.target.value)}
@@ -2095,27 +2241,128 @@ ${trailingRows}
                         </div>
                       </summary>
 
-                      {/* STAPLES INVENTORY TOGGLE TRAY */}
+                      {/* INLINE STAPLES TRAY WITH SEARCHABLE IN-PILL POPOVERS */}
                       <div className="mt-2.5 pt-2 border-t border-slate-800/80">
                         <div className="text-[10px] font-mono text-slate-400 uppercase tracking-wide mb-1.5">
-                          Tap items you have available right now:
+                          Tap check to stock. Tap label to select variant:
                         </div>
-                        <div className="flex flex-wrap gap-1.5">
+
+                        <div className="flex flex-wrap gap-1.5 relative">
                           {STAPLE_KEYS.map(staple => {
                             const isStocked = !!pantryStock[staple.id];
+                            const pool = variantPools[staple.id] || [];
+                            
+                            // Get active label name for this staple
+                            let activeName = '';
+                            if (staple.hasVariant && pool.length > 0) {
+                              const activeObj = pool.find(d => d.id === activeVariants[staple.id]) || pool[0];
+                              activeName = activeObj ? activeObj.name : '';
+                            }
+
+                            const isPopoverOpen = openPopoverId === staple.id;
+                            const filteredPool = pool.filter(item => 
+                              !popoverSearch.trim() || 
+                              item.name.toLowerCase().includes(popoverSearch.trim().toLowerCase()) ||
+                              (item.rowId || '').toLowerCase().includes(popoverSearch.trim().toLowerCase())
+                            );
+
                             return (
-                              <button
-                                key={staple.id}
-                                type="button"
-                                onClick={() => toggleStaple(staple.id)}
-                                className={`px-2.5 py-1 rounded-md text-xs font-mono font-medium border transition-colors cursor-pointer ${
+                              <div key={staple.id} className="relative inline-flex items-center text-xs font-mono">
+                                <div className={`inline-flex items-center rounded-md border transition-colors ${
                                   isStocked
                                     ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                                     : 'bg-slate-950 border-slate-800 text-slate-500 hover:text-slate-400'
-                                }`}
-                              >
-                                {isStocked ? `✓ ${staple.label}` : staple.label}
-                              </button>
+                                }`}>
+                                  {/* Left Checkmark Toggle */}
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleStaple(staple.id)}
+                                    className="px-2 py-1 font-bold hover:bg-emerald-500/20 rounded-l cursor-pointer"
+                                    title={isStocked ? 'Unstock staple' : 'Mark as stocked'}
+                                  >
+                                    {isStocked ? '✓' : '○'}
+                                  </button>
+
+                                  {/* Right Label & Variant Trigger */}
+                                  {staple.hasVariant && isStocked ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenPopoverId(isPopoverOpen ? null : staple.id);
+                                        setPopoverSearch('');
+                                      }}
+                                      className="px-2 py-1 border-l border-emerald-500/30 hover:bg-emerald-500/20 text-[11px] truncate max-w-[150px] cursor-pointer flex items-center gap-1"
+                                      title="Click to search / change variant"
+                                    >
+                                      <span className="truncate">{activeName || staple.label}</span>
+                                      <span className="text-[9px] text-emerald-400">▾</span>
+                                    </button>
+                                  ) : (
+                                    <span
+                                      onClick={() => toggleStaple(staple.id)}
+                                      className="px-2 py-1 cursor-pointer select-none text-[11px]"
+                                    >
+                                      {staple.label}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {/* FLOATING SEARCHABLE POPOVER PICKER */}
+                                {isPopoverOpen && (
+                                  <div className="absolute top-full left-0 mt-1.5 w-64 bg-slate-950 border border-slate-700 rounded-lg shadow-2xl p-2 z-50 space-y-1.5 text-xs">
+                                    <div className="flex items-center justify-between pb-1 border-b border-slate-800">
+                                      <span className="text-[10px] uppercase font-bold text-slate-400">
+                                        Select {staple.label}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => setOpenPopoverId(null)}
+                                        className="text-slate-500 hover:text-white px-1 font-bold text-sm"
+                                      >
+                                        &times;
+                                      </button>
+                                    </div>
+
+                                    {/* Instant Search Bar */}
+                                    <input
+                                      type="text"
+                                      autoFocus
+                                      placeholder={`Search ${pool.length} items...`}
+                                      value={popoverSearch}
+                                      onChange={(e) => setPopoverSearch(e.target.value)}
+                                      className="w-full bg-slate-900 border border-slate-700 focus:border-emerald-500 rounded px-2 py-1 text-xs text-white placeholder-slate-500 focus:outline-none"
+                                    />
+
+                                    {/* Scrollable Filtered List */}
+                                    <div className="max-h-44 overflow-y-auto divide-y divide-slate-800/60 rounded border border-slate-800 bg-slate-900/60 pr-0.5">
+                                      {filteredPool.map(item => {
+                                        const isSelected = (activeVariants[staple.id] === item.id) || (!activeVariants[staple.id] && pool[0]?.id === item.id);
+                                        return (
+                                          <button
+                                            key={item.id}
+                                            type="button"
+                                            onClick={() => selectStapleVariant(staple.id, item.id)}
+                                            className={`w-full text-left px-2 py-1.5 text-[11px] flex items-center justify-between cursor-pointer transition ${
+                                              isSelected ? 'bg-emerald-500/20 text-emerald-200 font-bold' : 'text-slate-300 hover:bg-slate-800'
+                                            }`}
+                                          >
+                                            <span className="truncate pr-1">{item.name}</span>
+                                            <span className="text-[10px] font-mono text-amber-300 shrink-0">
+                                              {item.protein}g P
+                                            </span>
+                                          </button>
+                                        );
+                                      })}
+
+                                      {filteredPool.length === 0 && (
+                                        <div className="p-2 text-center text-slate-500 italic text-[11px]">
+                                          No items match "{popoverSearch}"
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
                             );
                           })}
                         </div>
@@ -2498,7 +2745,7 @@ ${trailingRows}
                     {showPipeDrawer && (
                       <div className="pt-2 border-t border-slate-800 space-y-2">
                         <p className="text-[11px] text-slate-400 font-mono">
-                          Format: <code>Item | Qty | kcal | P | C | F</code>
+                          Format: <code>Item | Qty | kcal | P | C | F | Prefix (optional: DL, VS, PN, BF, BR, DP, SN, PC, OS, SW)</code>
                         </p>
                         <textarea
                           rows="4"
@@ -2551,29 +2798,39 @@ ${trailingRows}
                     {showCustomAdder && (
                       <div className="pt-2 border-t border-slate-800 space-y-2.5">
                         <div className="grid grid-cols-4 gap-2">
-  <input
-    type="text" placeholder="Row ID (e.g. HC-23)" value={customEntry.rowId}
-    onChange={(e) => setCustomEntry({ ...customEntry, rowId: e.target.value })}
-    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-emerald-400"
-  />
-  <input
-    type="text" placeholder="Food Name" value={customEntry.name}
-    onChange={(e) => setCustomEntry({ ...customEntry, name: e.target.value })}
-    className="col-span-2 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white"
-  />
-                  <select
+                          <input
+                            type="text"
+                            placeholder="Row ID (e.g. VS-07)"
+                            value={customEntry.rowId}
+                            onChange={(e) => {
+                              const val = e.target.value.toUpperCase();
+                              const m = val.match(/^([A-Z]{2})-/);
+                              const matchedCat = m && PREFIX_CATEGORY_MAP[m[1]] ? PREFIX_CATEGORY_MAP[m[1]] : customEntry.category;
+                              setCustomEntry({ ...customEntry, rowId: val, category: matchedCat });
+                            }}
+                            className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs font-mono text-emerald-400"
+                            title="Typing a prefix like VS- or DL- auto-selects its category"
+                          />
+                          <input
+                            type="text" placeholder="Food Name" value={customEntry.name}
+                            onChange={(e) => setCustomEntry({ ...customEntry, name: e.target.value })}
+                            className="col-span-2 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                          />
+                          <select
                             value={customEntry.category}
                             onChange={(e) => {
                               if (e.target.value === '__new__') {
                                 const newCat = prompt('Enter new category name:');
-                                if (newCat && newCat.trim()) setCustomEntry({ ...customEntry, category: newCat.trim() });
+                                if (newCat && newCat.trim()) setCustomEntry({ ...customEntry, category: newCat.trim(), rowId: 'Custom' });
                               } else {
-                                setCustomEntry({ ...customEntry, category: e.target.value });
+                                const nextCat = e.target.value;
+                                setCustomEntry({ ...customEntry, category: nextCat, rowId: getNextRowIdForCategory(masterDb, nextCat) });
                               }
                             }}
                             className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-xs text-slate-300"
+                            title="Selecting a category auto-generates the next sequential Row ID"
                           >
-                            {DEFAULT_TAXONOMY.map(cat => <option key={cat} value={cat}>{cat}</option>)}
+                            {DEFAULT_TAXONOMY.map(cat => <option key={cat} value={cat}>{cat} ({CATEGORY_PREFIX_MAP[cat]})</option>)}
                             <option value="__new__">+ Create New Category...</option>
                           </select>
                         </div>
