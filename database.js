@@ -1,4 +1,4 @@
-// SF-400 Protocol Master Database (Standardized 1:1 Prefix Taxonomy)
+// SF-400 Protocol Master Database (Standardized 1:1 Prefix Taxonomy - 101 Rows)
 window.DEFAULT_PROTOCOL_DATA = window.DEFAULT_PROTOCOL_DATA || {};
 window.DEFAULT_PROTOCOL_DATA.masterDb = [
   {
@@ -658,6 +658,22 @@ window.DEFAULT_PROTOCOL_DATA.masterDb = [
     "source": "Label verified (247.8 kcal / 100g)"
   },
   {
+    "id": "db-pipe-1795341826027-0",
+    "rowId": "BR-12",
+    "category": "Breads & Bases",
+    "stapleTag": "roti",
+    "name": "Home-Style Aloo Methi Stuffed Paratha",
+    "baseUnit": "100g",
+    "mode": "100g",
+    "baseQty": 100,
+    "unitMassG": 100,
+    "kcal": 238,
+    "protein": 6.4,
+    "carbs": 37.1,
+    "fat": 6.7,
+    "source": "Shorthand intake (100g)"
+  },
+  {
     "id": "pan-rajdhani-chana-sattu",
     "rowId": "DP-01",
     "category": "Dairy & Protein Staples",
@@ -946,56 +962,24 @@ window.DEFAULT_PROTOCOL_DATA.masterDb = [
     "source": "Pure clarified butter fat (1g = 9 kcal)"
   },
   {
-    "id": "pkg-apaji-rusk-gram",
-    "rowId": "SN-01",
-    "category": "Rusks, Biscuits & Snacks",
-    "stapleTag": "rusk",
-    "name": "Apa Ji Bakery Rusk (Gram Basis)",
+    "id": "db-pipe-1795347376419-0",
+    "rowId": "DP-19",
+    "category": "Dairy & Protein Staples",
+    "stapleTag": "milk",
+    "name": "Amul Moti (Homogenised Toned Milk)",
     "baseUnit": "100g",
     "mode": "100g",
     "baseQty": 100,
     "unitMassG": 100,
-    "kcal": 451.5,
-    "protein": 9.2,
-    "carbs": 76.9,
-    "fat": 11.9,
-    "source": "Bakery packaged ground truth"
-  },
-  {
-    "id": "pkg-apaji-rusk-11g",
-    "rowId": "SN-02",
-    "category": "Rusks, Biscuits & Snacks",
-    "stapleTag": "rusk",
-    "name": "Apa Ji Bakery Rusk (Single Piece 11g)",
-    "baseUnit": "1 pc (11g)",
-    "mode": "unit",
-    "baseQty": 1,
-    "unitMassG": 11,
-    "kcal": 49.7,
-    "protein": 1,
-    "carbs": 8.5,
-    "fat": 1.3,
-    "source": "Scale calibrated individual piece"
-  },
-  {
-    "id": "pkg-apaji-rusk-12g",
-    "rowId": "SN-03",
-    "category": "Rusks, Biscuits & Snacks",
-    "stapleTag": "rusk",
-    "name": "Apa Ji Bakery Rusk (Single Piece 12g)",
-    "baseUnit": "1 pc (12g)",
-    "mode": "unit",
-    "baseQty": 1,
-    "unitMassG": 12,
-    "kcal": 54.2,
-    "protein": 1.1,
-    "carbs": 9.2,
-    "fat": 1.4,
-    "source": "Scale calibrated individual piece"
+    "kcal": 58,
+    "protein": 3,
+    "carbs": 4.8,
+    "fat": 3,
+    "source": "Shorthand intake (150.0g)"
   },
   {
     "id": "pkg-britannia-rusk",
-    "rowId": "SN-04",
+    "rowId": "SN-01",
     "category": "Rusks, Biscuits & Snacks",
     "stapleTag": "rusk",
     "name": "Britannia Milk Toast / Bake Rusk",
@@ -1011,7 +995,7 @@ window.DEFAULT_PROTOCOL_DATA.masterDb = [
   },
   {
     "id": "pkg-parle-rusk",
-    "rowId": "SN-05",
+    "rowId": "SN-02",
     "category": "Rusks, Biscuits & Snacks",
     "stapleTag": "rusk",
     "name": "Parle Milk Rusk (Single Piece)",
@@ -1027,7 +1011,7 @@ window.DEFAULT_PROTOCOL_DATA.masterDb = [
   },
   {
     "id": "db-pipe-1795074354243-1",
-    "rowId": "SN-06",
+    "rowId": "SN-03",
     "category": "Rusks, Biscuits & Snacks",
     "stapleTag": "rusk",
     "name": "Parle Rusk (Real Elaichi)",
@@ -1043,7 +1027,7 @@ window.DEFAULT_PROTOCOL_DATA.masterDb = [
   },
   {
     "id": "pkg-good-day-cookies",
-    "rowId": "SN-07",
+    "rowId": "SN-04",
     "category": "Rusks, Biscuits & Snacks",
     "stapleTag": null,
     "name": "Good Day Pista-Badam Cookies",
@@ -1059,7 +1043,7 @@ window.DEFAULT_PROTOCOL_DATA.masterDb = [
   },
   {
     "id": "pkg-nutrichoice-oats",
-    "rowId": "SN-08",
+    "rowId": "SN-05",
     "category": "Rusks, Biscuits & Snacks",
     "stapleTag": null,
     "name": "NutriChoice Oats & Millets",
@@ -1075,7 +1059,7 @@ window.DEFAULT_PROTOCOL_DATA.masterDb = [
   },
   {
     "id": "pkg-haldirams-navrattan",
-    "rowId": "SN-09",
+    "rowId": "SN-06",
     "category": "Rusks, Biscuits & Snacks",
     "stapleTag": null,
     "name": "Haldiram's Navrattan (Namkeen)",
@@ -1091,7 +1075,7 @@ window.DEFAULT_PROTOCOL_DATA.masterDb = [
   },
   {
     "id": "db-pipe-1794465606301-0",
-    "rowId": "SN-10",
+    "rowId": "SN-07",
     "category": "Rusks, Biscuits & Snacks",
     "stapleTag": null,
     "name": "Pringles Cheese Burst Flavour",
@@ -1440,6 +1424,22 @@ window.DEFAULT_PROTOCOL_DATA.masterDb = [
     "carbs": 18.9,
     "fat": 1.1,
     "source": "SF-400 verified boiled sweet corn"
+  },
+  {
+    "id": "db-pipe-1795341826027-1",
+    "rowId": "PC-22",
+    "category": "Produce, Condiments & Oils",
+    "stapleTag": null,
+    "name": "Ching's Secret Instant Soup — Tomato",
+    "baseUnit": "100g",
+    "mode": "100g",
+    "baseQty": 100,
+    "unitMassG": 100,
+    "kcal": 352.9,
+    "protein": 2.9,
+    "carbs": 79.3,
+    "fat": 2.9,
+    "source": "Shorthand intake (1 cup (14g pack))"
   },
   {
     "id": "out-suji-golgappa-assembled",

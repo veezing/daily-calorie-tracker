@@ -242,11 +242,13 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         { id: 'roti', label: 'Roti / Phulka', defaultOn: true, hasVariant: true },
         { id: 'dal', label: 'Dal', defaultOn: true, hasVariant: true },
         { id: 'sabzi', label: 'Sabzi', defaultOn: true, hasVariant: true },
+        { id: 'breakfast', label: 'Tiffin / Breakfast', defaultOn: false, hasVariant: true },
         { id: 'soya', label: 'Soya Chunks', defaultOn: true, hasVariant: false },
         { id: 'paneer', label: 'Paneer', defaultOn: true, hasVariant: true },
         { id: 'dahi', label: 'Dahi / Curd', defaultOn: true, hasVariant: true },
         { id: 'sattu', label: 'Sattu', defaultOn: true, hasVariant: false },
         { id: 'milk', label: 'Milk', defaultOn: true, hasVariant: true },
+        { id: 'rusk', label: 'Rusk', defaultOn: false, hasVariant: true },
         { id: 'bread', label: 'Bread', defaultOn: false, hasVariant: true },
         { id: 'butter', label: 'Amul Butter', defaultOn: false, hasVariant: false },
         { id: 'cheese', label: 'Cheese Slice', defaultOn: false, hasVariant: true },
@@ -266,12 +268,13 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         if (saved) {
           try { return JSON.parse(saved); } catch (e) {}
         }
-        return { roti: '', dal: '', sabzi: '', paneer: '', dahi: '', milk: '', bread: '', cheese: '' };
+        return { roti: '', dal: '', sabzi: '', breakfast: '', paneer: '', dahi: '', milk: '', rusk: '', bread: '', cheese: '' };
       });
 
       const [openPopoverId, setOpenPopoverId] = useState(null);
       const [popoverSearch, setPopoverSearch] = useState('');
       const [suggestTargetWindow, setSuggestTargetWindow] = useState('Meal 7');
+      const [cardQtyOverrides, setCardQtyOverrides] = useState({});
 
       useEffect(() => {
         localStorage.setItem('sf400_staple_stock', JSON.stringify(pantryStock));
@@ -2001,10 +2004,14 @@ ${trailingRows}
                 </div>
               </div>
 
-      {/* Dynamic Modular Staple Engine with Searchable In-Pill Popovers */}
+      {/* Dynamic Modular Staple Engine with Searchable In-Pill Popovers, Macro Guardrails & Live Portion Tweaks */}
               {dailyTotals.remainingKcalRunway > 0 && (() => {
                 const remK = dailyTotals.remainingKcalRunway;
                 const remP = Math.max(0, protocolRules.proteinFloor - dailyTotals.protein);
+                const remC190 = Math.max(0, (protocolRules.carbBandMax || 190) - dailyTotals.carbs);
+                const remC200 = Math.max(0, (protocolRules.carbCeiling || 200) - dailyTotals.carbs);
+                const remF40 = Math.max(0, (protocolRules.fatBandMin || 40) - dailyTotals.fat);
+                const remF55 = Math.max(0, (protocolRules.fatBandMax || 55) - dailyTotals.fat);
 
                 // Helper to calculate exact macros whether stored per 100g/ml or unit
                 const getItemMacros = (item, qty, isUnits = false) => {
@@ -2038,9 +2045,11 @@ ${trailingRows}
                   roti: masterDb.filter(d => d.stapleTag === 'roti'),
                   sabzi: masterDb.filter(d => d.stapleTag === 'sabzi'),
                   dal: masterDb.filter(d => d.stapleTag === 'dal'),
+                  breakfast: masterDb.filter(d => d.stapleTag === 'breakfast'),
                   paneer: masterDb.filter(d => d.stapleTag === 'paneer'),
                   dahi: masterDb.filter(d => d.stapleTag === 'dahi'),
                   milk: masterDb.filter(d => d.stapleTag === 'milk'),
+                  rusk: masterDb.filter(d => d.stapleTag === 'rusk'),
                   bread: masterDb.filter(d => d.stapleTag === 'bread'),
                   cheese: masterDb.filter(d => d.stapleTag === 'cheese')
                 };
@@ -2063,9 +2072,11 @@ ${trailingRows}
                 const dbRoti = getResolvedStaple('roti', variantPools.roti, ['wheat roti', 'multigrain']) || { name: 'Home Wheat Roti (Gram Basis)', kcal: 260.9, protein: 9.13, carbs: 54.0, fat: 0, mode: '100g', baseQty: 100, unitMassG: 35 };
                 const dbSabzi = getResolvedStaple('sabzi', variantPools.sabzi, ['aloo tamatar', 'bhindi', 'aloo gajar', 'aloo gobhi']) || { name: 'Aloo Tamatar Sabzi (Home-Style NONG)', kcal: 75.0, protein: 1.5, carbs: 12.0, fat: 2.3, mode: '100g', baseQty: 100 };
                 const dbDal = getResolvedStaple('dal', variantPools.dal, ['arhar', 'toor', 'moong', 'dal']) || { name: 'Cooked Dal', kcal: 80, protein: 5.3, carbs: 12.0, fat: 1.0, mode: '100g', baseQty: 100 };
+                const dbBreakfast = getResolvedStaple('breakfast', variantPools.breakfast, ['veg poha', 'poha', 'chilla', 'uttapam', 'dhokla']) || { name: 'Homemade Veg Poha (No Peanuts / Light Oil)', kcal: 171.1, protein: 3.0, carbs: 28.0, fat: 5.2, mode: '100g', baseQty: 100 };
                 const dbPaneer = getResolvedStaple('paneer', variantPools.paneer, ['milky mist', 'raw dairy paneer', 'kadhai', 'bhurji']) || { name: 'Raw Dairy Paneer', kcal: 265, protein: 18.5, carbs: 2.5, fat: 20.8, mode: '100g', baseQty: 100 };
                 const dbDahi = getResolvedStaple('dahi', variantPools.dahi, ['masti', 'curd', 'dahi']) || { name: 'Amul Masti Dahi (Toned Milk)', kcal: 53, protein: 3.0, carbs: 3.5, fat: 3.0, mode: '100g', baseQty: 100 };
                 const dbMilk = getResolvedStaple('milk', variantPools.milk, ['livelite', 'promilk', 'cow milk']) || { name: 'Mother Dairy LiveLite Milk (Double Toned)', kcal: 47, protein: 3.3, carbs: 5.0, fat: 1.5, mode: '100ml', baseQty: 100 };
+                const dbRusk = getResolvedStaple('rusk', variantPools.rusk, ['parle rusk (real elaichi)', 'parle milk rusk', 'britannia']) || { name: 'Parle Rusk (Real Elaichi)', kcal: 42.7, protein: 0.8, carbs: 8.2, fat: 0.8, mode: 'unit', baseQty: 1, unitMassG: 10 };
                 const dbBread = getResolvedStaple('bread', variantPools.bread, ['zero maida', 'english oven', 'harvest gold']) || { name: 'Britannia Zero Maida Atta Bread', kcal: 245, protein: 7.9, carbs: 51.1, fat: 2.0, mode: '100g', baseQty: 100, unitMassG: 28 };
                 const dbSoya = masterDb.find(d => d.stapleTag === 'soya') || { name: 'Soya Chunks (Dry Granules/Chunks)', kcal: 316, protein: 52.9, carbs: 31.7, fat: 0.9, mode: '100g', baseQty: 100 };
                 const dbSattu = masterDb.find(d => d.stapleTag === 'sattu') || { name: 'Rajdhani Chana Sattu', kcal: 411, protein: 23.0, carbs: 61.8, fat: 7.7, mode: '100g', baseQty: 100 };
@@ -2076,26 +2087,44 @@ ${trailingRows}
 
                 const pushCard = (id, title, desc, rawItems) => {
                   let totK = 0, totP = 0, totC = 0, totF = 0;
-                  const resolvedItems = rawItems.map(it => {
-                    const m = getItemMacros(it.food, it.qty, it.isUnits);
+                  const resolvedItems = rawItems.map((it, idx) => {
+                    const overrideKey = `${id}-${idx}-${it.food.id || it.food.name}`;
+                    const effectiveQty = cardQtyOverrides[overrideKey] !== undefined ? cardQtyOverrides[overrideKey] : it.qty;
+                    const m = getItemMacros(it.food, effectiveQty, it.isUnits);
                     totK += m.kcal;
                     totP += m.p;
                     totC += m.c;
                     totF += m.f;
-                    return { food: it.food, qty: it.qty, unit: it.isUnits ? 'pc(s)' : (it.food.mode === '100ml' ? 'ml' : 'g'), ...m };
+                    return {
+                      food: it.food,
+                      qty: effectiveQty,
+                      defaultQty: it.qty,
+                      overrideKey,
+                      isUnits: it.isUnits,
+                      unit: it.isUnits ? 'pc(s)' : (it.food.mode === '100ml' ? 'ml' : 'g'),
+                      ...m
+                    };
                   });
-                  cards.push({ id, title, desc, items: resolvedItems, totK: Number(totK.toFixed(0)), totP: Number(totP.toFixed(1)), totC: Number(totC.toFixed(1)), totF: Number(totF.toFixed(1)) });
+                  cards.push({
+                    id, title, desc,
+                    items: resolvedItems,
+                    totK: Number(totK.toFixed(0)),
+                    totP: Number(totP.toFixed(1)),
+                    totC: Number(totC.toFixed(1)),
+                    totF: Number(totF.toFixed(1))
+                  });
                 };
 
-                // 1. Traditional Cooked Thali
+                // 1. Traditional Cooked Thali (Carb-Aware Roti Trimming)
                 if (pantryStock.roti && (pantryStock.dal || pantryStock.sabzi)) {
                   let items = [];
                   let kLeft = remK;
-                  const rotis = kLeft >= 400 ? 2 : 1;
+                  const tightCarbs = remC190 < 25;
+                  const rotis = (!tightCarbs && kLeft >= 400 && remC190 >= 42) ? 2 : 1;
                   items.push({ food: dbRoti, qty: rotis, isUnits: true });
                   kLeft -= getItemMacros(dbRoti, rotis, true).kcal;
 
-                  if (pantryStock.dal && kLeft >= 120) {
+                  if (pantryStock.dal && kLeft >= 110) {
                     items.push({ food: dbDal, qty: 150, isUnits: false });
                     kLeft -= getItemMacros(dbDal, 150).kcal;
                   } else if (pantryStock.sabzi && kLeft >= 65) {
@@ -2110,87 +2139,135 @@ ${trailingRows}
                     const pPerG = (dbSoya.protein || 52) / (dbSoya.baseQty || 100);
                     const soyaG = Math.min(35, Math.max(15, Math.round((needP / pPerG) / 5) * 5));
                     items.push({ food: dbSoya, qty: soyaG, isUnits: false });
-                  } else if (pantryStock.dahi && kLeft >= 65) {
+                  } else if (pantryStock.dahi && kLeft >= 55) {
                     items.push({ food: dbDahi, qty: 100, isUnits: false });
                   }
-                  pushCard('thali', 'Traditional Cooked Thali', 'Cooked grain & pulse base with targeted protein bridge', items);
+                  pushCard('thali', 'Traditional Cooked Thali', tightCarbs ? 'Carb-trimmed 1-roti plate with targeted protein bridge' : 'Cooked grain & pulse base with targeted protein bridge', items);
                 }
 
-                // 2. High-Protein Sattu Ghol
+                // 2. Quick Tiffin / Savoury Breakfast Plate
+                if (pantryStock.breakfast) {
+                  let items = [];
+                  let kLeft = remK;
+                  const isUnitTiffin = dbBreakfast.mode === 'unit';
+                  if (isUnitTiffin) {
+                    const maxPcs = Math.max(1, Math.min(2, Math.floor(kLeft / (dbBreakfast.kcal || 145))));
+                    items.push({ food: dbBreakfast, qty: maxPcs, isUnits: true });
+                    kLeft -= getItemMacros(dbBreakfast, maxPcs, true).kcal;
+                  } else {
+                    const kPerG = (dbBreakfast.kcal || 160) / (dbBreakfast.baseQty || 100);
+                    const fitG = Math.min(150, Math.max(80, Math.floor(Math.min(kLeft * 0.75, 240) / kPerG / 10) * 10));
+                    items.push({ food: dbBreakfast, qty: fitG, isUnits: false });
+                    kLeft -= getItemMacros(dbBreakfast, fitG, false).kcal;
+                  }
+
+                  if (pantryStock.dahi && kLeft >= 55) {
+                    items.push({ food: dbDahi, qty: 100, isUnits: false });
+                  } else if (pantryStock.milk && kLeft >= 75) {
+                    items.push({ food: dbMilk, qty: 150, isUnits: false });
+                  }
+                  pushCard('breakfast', `Tiffin Plate (${dbBreakfast.name})`, 'Light cooked tiffin portion paired with dairy', items);
+                }
+
+                // 3. High-Protein Sattu Ghol
                 if (pantryStock.sattu && (pantryStock.dahi || pantryStock.milk)) {
                   let items = [];
                   let kLeft = remK;
-                  const pPerG = (dbSattu.protein || 24) / (dbSattu.baseQty || 100);
-                  const sattuG = Math.min(50, Math.max(25, Math.round((remP * 0.55 / pPerG) / 5) * 5));
+                  const pPerG = (dbSattu.protein || 23) / (dbSattu.baseQty || 100);
+                  const sattuG = Math.min(45, Math.max(20, Math.round((remP * 0.55 / pPerG) / 5) * 5));
                   items.push({ food: dbSattu, qty: sattuG, isUnits: false });
                   kLeft -= getItemMacros(dbSattu, sattuG).kcal;
 
-                  if (pantryStock.dahi && kLeft >= 65) {
-                    const dahiG = kLeft >= 135 ? 200 : 100;
+                  if (pantryStock.dahi && kLeft >= 55) {
+                    const dahiG = kLeft >= 120 ? 150 : 100;
                     items.push({ food: dbDahi, qty: dahiG, isUnits: false });
-                  } else if (pantryStock.milk && kLeft >= 95) {
-                    items.push({ food: dbMilk, qty: 200, isUnits: false });
+                  } else if (pantryStock.milk && kLeft >= 85) {
+                    items.push({ food: dbMilk, qty: 180, isUnits: false });
                   }
                   pushCard('sattu', 'Sattu High-Protein Ghol', 'Rapid satiety bridge covering remaining floor gap', items);
                 }
 
-                // 3. Raw / Custom Paneer Plate
+                // 4. Raw / Custom Paneer Plate (Fat-Band Aware)
                 if (pantryStock.paneer) {
                   let items = [];
                   let kLeft = remK;
-                  const pPerG = (dbPaneer.protein || 18.3) / (dbPaneer.baseQty || 100);
+                  const pPerG = (dbPaneer.protein || 18.5) / (dbPaneer.baseQty || 100);
                   const kPerG = (dbPaneer.kcal || 265) / (dbPaneer.baseQty || 100);
-                  const targetG = Math.min(120, Math.max(50, Math.round((remP / pPerG) / 10) * 10));
+                  const fPerG = (dbPaneer.fat || 20.8) / (dbPaneer.baseQty || 100);
+
+                  let targetG = Math.min(120, Math.max(50, Math.round((remP / pPerG) / 10) * 10));
+                  if (remF40 > 0 && fPerG > 0.12) {
+                    const leanWinCap = Math.floor(remF40 / fPerG / 10) * 10;
+                    if (leanWinCap >= 40) targetG = Math.min(targetG, leanWinCap);
+                  } else if (remF55 > 0 && fPerG > 0) {
+                    const funcCap = Math.floor(remF55 / fPerG / 10) * 10;
+                    if (funcCap >= 40) targetG = Math.min(targetG, funcCap);
+                  }
                   const fitG = Math.min(targetG, Math.floor(kLeft / kPerG / 10) * 10);
 
                   if (fitG >= 40) {
                     items.push({ food: dbPaneer, qty: fitG, isUnits: false });
                     kLeft -= getItemMacros(dbPaneer, fitG).kcal;
 
-                    if (pantryStock.roti && kLeft >= 100) {
+                    if (pantryStock.roti && kLeft >= 100 && remC190 >= 18) {
                       items.push({ food: dbRoti, qty: 1, isUnits: true });
                       kLeft -= getItemMacros(dbRoti, 1, true).kcal;
                     }
-                    if (pantryStock.dahi && kLeft >= 65) {
+                    if (pantryStock.dahi && kLeft >= 55) {
                       items.push({ food: dbDahi, qty: 100, isUnits: false });
                     }
-                    pushCard('paneer', `Fresh Paneer Plate (${dbPaneer.name})`, 'High-density dairy protein block closing remaining floor', items);
+                    pushCard('paneer', `Paneer Plate (${dbPaneer.name})`, 'Dairy protein block calibrated to fat & calorie guardrails', items);
                   }
                 }
 
-                // 4. Lean Soya Chunks + Dairy
+                // 5. Lean Soya Chunks + Dairy
                 if (pantryStock.soya && (pantryStock.dahi || pantryStock.milk)) {
                   let items = [];
-                  const pPerG = (dbSoya.protein || 52) / (dbSoya.baseQty || 100);
+                  const pPerG = (dbSoya.protein || 52.9) / (dbSoya.baseQty || 100);
                   const targetSoya = Math.min(45, Math.max(25, Math.round((remP / pPerG) / 5) * 5));
                   items.push({ food: dbSoya, qty: targetSoya, isUnits: false });
 
                   if (pantryStock.dahi) {
                     items.push({ food: dbDahi, qty: 100, isUnits: false });
                   } else if (pantryStock.milk) {
-                    items.push({ food: dbMilk, qty: 200, isUnits: false });
+                    items.push({ food: dbMilk, qty: 180, isUnits: false });
                   }
-                  pushCard('soya', 'Pan-Toasted Soya Bowl', 'Max lean protein density to lock the floor with minimal calories', items);
+                  pushCard('soya', 'Pan-Toasted Soya Bowl', 'Max lean protein density (<2g fat) to lock floor cleanly', items);
                 }
 
-                // 5. Toast, Cheese & Dairy Bridge
+                // 6. Warm Milk & Rusk Light Bridge
+                if (pantryStock.milk && pantryStock.rusk) {
+                  let items = [];
+                  let kLeft = remK;
+                  const milkMl = kLeft >= 220 ? 180 : 150;
+                  items.push({ food: dbMilk, qty: milkMl, isUnits: false });
+                  kLeft -= getItemMacros(dbMilk, milkMl, false).kcal;
+
+                  const ruskKcal = dbRusk.mode === 'unit' ? (dbRusk.kcal || 42) : ((dbRusk.kcal || 420) * ((dbRusk.unitMassG || 10) / 100));
+                  const fitRusks = Math.max(1, Math.min(3, Math.floor(Math.min(kLeft, Math.max(20, remC200) * 4) / ruskKcal)));
+                  items.push({ food: dbRusk, qty: fitRusks, isUnits: true });
+                  pushCard('rusk_milk', 'Warm Milk & Rusk Bridge', 'Light evening/night beverage pairing within carb runway', items);
+                }
+
+                // 7. Toast, Cheese & Dairy Bridge
                 if (pantryStock.bread && (pantryStock.cheese || pantryStock.paneer || pantryStock.milk)) {
                   let items = [];
                   let kLeft = remK;
-                  items.push({ food: dbBread, qty: 2, isUnits: true });
-                  kLeft -= getItemMacros(dbBread, 2, true).kcal;
+                  const slices = remC190 < 25 ? 1 : 2;
+                  items.push({ food: dbBread, qty: slices, isUnits: true });
+                  kLeft -= getItemMacros(dbBread, slices, true).kcal;
 
-                  if (pantryStock.cheese && kLeft >= 60) {
+                  if (pantryStock.cheese && kLeft >= 55) {
                     items.push({ food: dbCheese, qty: 1, isUnits: true });
                     kLeft -= getItemMacros(dbCheese, 1, true).kcal;
                   }
-                  if (pantryStock.butter && kLeft >= 70) {
-                    items.push({ food: dbButter, qty: 10, isUnits: false });
-                    kLeft -= getItemMacros(dbButter, 10).kcal;
+                  if (pantryStock.butter && kLeft >= 60 && remF40 >= 6) {
+                    items.push({ food: dbButter, qty: 7, isUnits: false });
+                    kLeft -= getItemMacros(dbButter, 7).kcal;
                   }
-                  if (pantryStock.milk && kLeft >= 95) {
-                    items.push({ food: dbMilk, qty: 200, isUnits: false });
-                  } else if (pantryStock.paneer && kLeft >= 130) {
+                  if (pantryStock.milk && kLeft >= 85) {
+                    items.push({ food: dbMilk, qty: 180, isUnits: false });
+                  } else if (pantryStock.paneer && kLeft >= 110) {
                     items.push({ food: dbPaneer, qty: 50, isUnits: false });
                   }
                   pushCard('toast', 'Cheese Toast & Protein Bridge', 'Warm comfort carbs backed by dairy protein and calcium', items);
@@ -2243,8 +2320,19 @@ ${trailingRows}
 
                       {/* INLINE STAPLES TRAY WITH SEARCHABLE IN-PILL POPOVERS */}
                       <div className="mt-2.5 pt-2 border-t border-slate-800/80">
-                        <div className="text-[10px] font-mono text-slate-400 uppercase tracking-wide mb-1.5">
-                          Tap check to stock. Tap label to select variant:
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className="text-[10px] font-mono text-slate-400 uppercase tracking-wide">
+                            Tap check to stock. Tap label to select variant:
+                          </span>
+                          {Object.keys(cardQtyOverrides).length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setCardQtyOverrides({})}
+                              className="text-[10px] font-mono text-amber-300 hover:underline cursor-pointer"
+                            >
+                              ↺ Reset Custom Portions
+                            </button>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap gap-1.5 relative">
@@ -2368,43 +2456,78 @@ ${trailingRows}
                         </div>
                       </div>
 
-                      {/* INDEPENDENT MODULAR CARDS */}
+                      {/* INDEPENDENT MODULAR CARDS WITH INLINE PORTION EDITING & CARB/FAT BADGES */}
                       <div className="mt-3 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                        {cards.map((c) => (
-                          <div key={c.id} className="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5 flex flex-col justify-between">
-                            <div>
-                              <div className="text-[11px] font-semibold text-sky-400 pb-0.5 border-b border-slate-800/80 flex items-center justify-between">
-                                <span>{c.title}</span>
-                              </div>
-                              <div className="text-[10px] text-slate-400 mt-1 mb-2 font-sans italic">
-                                {c.desc}
-                              </div>
-                              <div className="space-y-1 font-mono text-[11px] text-slate-300">
-                                {c.items.map((it, iIdx) => (
-                                  <div key={iIdx}>
-                                    • <strong>{it.food.name}</strong> ({it.portionStr})
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
+                        {cards.map((c) => {
+                          const postCarbs = dailyTotals.carbs + c.totC;
+                          const postFat = dailyTotals.fat + c.totF;
+                          const fatBadge = postFat < 40
+                            ? { text: `${postFat.toFixed(1)}g F (★ Lean Win)`, cls: 'text-emerald-400' }
+                            : postFat <= 55
+                            ? { text: `${postFat.toFixed(1)}g F (Func)`, cls: 'text-sky-300' }
+                            : { text: `${postFat.toFixed(1)}g F (>55g)`, cls: 'text-rose-400' };
 
-                            <div className="mt-3 pt-2 border-t border-slate-800/80">
-                              <div className="text-[11px] font-bold text-emerald-300 font-mono">
-                                ~{c.totK} kcal | ~{c.totP}g P | ~{c.totC}g C
+                          return (
+                            <div key={c.id} className="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5 flex flex-col justify-between">
+                              <div>
+                                <div className="text-[11px] font-semibold text-sky-400 pb-0.5 border-b border-slate-800/80 flex items-center justify-between">
+                                  <span>{c.title}</span>
+                                </div>
+                                <div className="text-[10px] text-slate-400 mt-1 mb-2 font-sans italic">
+                                  {c.desc}
+                                </div>
+                                <div className="space-y-1.5 font-mono text-[11px] text-slate-300">
+                                  {c.items.map((it) => (
+                                    <div key={it.overrideKey} className="flex items-center justify-between gap-1.5">
+                                      <span className="truncate">• <strong>{it.food.name}</strong></span>
+                                      <div className="inline-flex items-center gap-1 shrink-0">
+                                        <input
+                                          type="number"
+                                          step={it.isUnits ? "0.5" : "5"}
+                                          min="0"
+                                          value={it.qty}
+                                          onChange={(e) => {
+                                            const val = parseFloat(e.target.value);
+                                            setCardQtyOverrides(prev => ({
+                                              ...prev,
+                                              [it.overrideKey]: isNaN(val) ? 0 : val
+                                            }));
+                                          }}
+                                          className="w-12 bg-slate-900 border border-slate-700 focus:border-emerald-500 rounded px-1 py-0.5 text-center text-[11px] text-emerald-300 font-mono"
+                                        />
+                                        <span className="text-[10px] text-slate-400">{it.unit}</span>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
                               </div>
-                              <div className="text-[10px] text-slate-400">
-                                {remK - c.totK >= 0 ? `${(remK - c.totK).toFixed(0)} kcal buffer under 1600` : `Absorbs in float`}
+
+                              <div className="mt-3 pt-2 border-t border-slate-800/80 space-y-0.5">
+                                <div className="text-[11px] font-bold text-emerald-300 font-mono">
+                                  ~{c.totK} kcal | ~{c.totP}g P | ~{c.totC}g C | ~{c.totF}g F
+                                </div>
+                                <div className="text-[10px] font-mono flex items-center justify-between gap-1 flex-wrap">
+                                  <span className={postCarbs <= 190 ? 'text-slate-400' : postCarbs <= 200 ? 'text-amber-300' : 'text-rose-400'}>
+                                    Post-C: {postCarbs.toFixed(0)}g
+                                  </span>
+                                  <span className={fatBadge.cls}>
+                                    Post-F: {fatBadge.text}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-slate-400">
+                                  {remK - c.totK >= 0 ? `${(remK - c.totK).toFixed(0)} kcal buffer under 1600` : `Absorbs in float`}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => logMealOption(c.items)}
+                                  className="mt-2 w-full py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 text-[10px] font-mono font-bold cursor-pointer transition-colors"
+                                >
+                                  + Log to {activeMealWindows.find(w => w.id === suggestTargetWindow)?.label || suggestTargetWindow}
+                                </button>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => logMealOption(c.items)}
-                                className="mt-2 w-full py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 text-[10px] font-mono font-bold cursor-pointer transition-colors"
-                              >
-                                + Log to {activeMealWindows.find(w => w.id === suggestTargetWindow)?.label || suggestTargetWindow}
-                              </button>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
 
                       {cards.length === 0 && (
