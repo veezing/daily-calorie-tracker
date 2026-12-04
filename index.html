@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="SF-400 Ledger v5" />
-  <title>SF-400 Protocol Ledger v5.1</title>
+  <title>SF-400 Protocol Ledger v5.2</title>
 
   <!-- 1. BASELINE DATABASE (database.js) -->
   <script src="./database.js"></script>
@@ -18,8 +18,9 @@
   <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
   <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
-<!-- GOOGLE IDENTITY SERVICES (GIS) -->
-  <script src="https://accounts.google.com/gsi/client" async defer></script>
+<!-- FIREBASE REALTIME DATABASE (COMPAT SDK) -->
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
 
   <style>
     body {
@@ -194,13 +195,35 @@
         return saved ? Math.max(Number(saved), 105) : (DEFAULT_DATA.viewedDayIndex || 105);
       });
 
+      const normalizeMasterDbTags = (list) => {
+        const fruitIds = new Set(['PC-15', 'PC-16', 'PC-17']);
+        return (list || []).map(item => {
+          const rid = (item.rowId || '').trim().toUpperCase();
+          let updated = item;
+          if (fruitIds.has(rid) && updated.stapleTag !== 'fruit') {
+            updated = { ...updated, stapleTag: 'fruit' };
+          } else if ((rid === 'DP-20' || rid === 'DP-22') && updated.stapleTag !== 'milk') {
+            updated = { ...updated, stapleTag: 'milk' };
+          } else if (rid === 'DP-21' && updated.stapleTag !== 'cheese') {
+            updated = { ...updated, stapleTag: 'cheese', baseUnit: '1 slice (20g)', unitMassG: 20 };
+          } else if (rid === 'BR-15' && updated.stapleTag !== 'bread') {
+            updated = { ...updated, stapleTag: 'bread' };
+          }
+          if (rid === 'DP-20' && updated.mode === 'unit') {
+            updated = { ...updated, mode: '100ml', baseQty: 100, unitMassG: 100 };
+          }
+          return updated;
+        });
+      };
+
       const [masterDb, setMasterDb] = useState(() => {
         const saved = localStorage.getItem('protocol_v4_master_db');
+        let list = DEFAULT_DATA.masterDb || [];
         if (saved) {
           const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length >= 80) return parsed;
+          if (Array.isArray(parsed) && parsed.length >= 80) list = parsed;
         }
-        return DEFAULT_DATA.masterDb || [];
+        return normalizeMasterDbTags(list);
       });
 
       const [mealPresets, setMealPresets] = useState(() => {
@@ -248,6 +271,7 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         { id: 'dahi', label: 'Dahi / Curd', defaultOn: true, hasVariant: true },
         { id: 'sattu', label: 'Sattu', defaultOn: true, hasVariant: false },
         { id: 'milk', label: 'Milk', defaultOn: true, hasVariant: true },
+        { id: 'fruit', label: 'Fruit', defaultOn: false, hasVariant: true },
         { id: 'rusk', label: 'Rusk', defaultOn: false, hasVariant: true },
         { id: 'bread', label: 'Bread', defaultOn: false, hasVariant: true },
         { id: 'butter', label: 'Amul Butter', defaultOn: false, hasVariant: false },
@@ -268,7 +292,7 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         if (saved) {
           try { return JSON.parse(saved); } catch (e) {}
         }
-        return { roti: '', dal: '', sabzi: '', breakfast: '', paneer: '', dahi: '', milk: '', rusk: '', bread: '', cheese: '' };
+        return { roti: '', dal: '', sabzi: '', breakfast: '', paneer: '', dahi: '', milk: '', fruit: '', rusk: '', bread: '', cheese: '' };
       });
 
       const [openPopoverId, setOpenPopoverId] = useState(null);
@@ -302,250 +326,153 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
       const [lastSavedText, setLastSavedText] = useState('✓ Auto-Saved Locally');
 
 // ================================================================
-      // GOOGLE DRIVE LIVE SYNC ENGINE (appDataFolder)
+      // FIREBASE REALTIME DATABASE LIVE SYNC ENGINE
       // ================================================================
-      const GOOGLE_CLIENT_ID = '830957352948-2a5c8c2gk9tb6a6792knhgbt35qgk80d.apps.googleusercontent.com';
+      const [fbUrl, setFbUrl] = useState(() => localStorage.getItem('sf400_fb_url') || '');
+      const [fbKey, setFbKey] = useState(() => localStorage.getItem('sf400_fb_key') || '');
+      const [fbSyncStatus, setFbSyncStatus] = useState(() =>
+        (localStorage.getItem('sf400_fb_url') && localStorage.getItem('sf400_fb_key'))
+          ? 'Connecting...'
+          : 'Not Configured'
+      );
 
-      const [tokenClient, setTokenClient] = useState(null);
-      const [driveAccessToken, setDriveAccessToken] = useState(() => localStorage.getItem('sf400_drive_token') || null);
-      const [driveSyncStatus, setDriveSyncStatus] = useState('Disconnected');
-      const [driveFileId, setDriveFileId] = useState(() => localStorage.getItem('sf400_drive_file_id') || null);
-      const isSyncingRef = useRef(false);
-      const pendingSyncActionRef = useRef(null);
+      const deviceIdRef = useRef((() => {
+        let id = localStorage.getItem('sf400_device_id');
+        if (!id) {
+          id = 'dev-' + Math.random().toString(36).slice(2, 10);
+          localStorage.setItem('sf400_device_id', id);
+        }
+        return id;
+      })());
 
-      const requestFreshToken = (retryAction = null) => {
-        if (!tokenClient) return;
-        if (retryAction) pendingSyncActionRef.current = retryAction;
-        setDriveSyncStatus('Refreshing...');
-        tokenClient.requestAccessToken({ prompt: '' });
-      };
+      const fbRefHolder = useRef(null);
+      const hasHydratedCloudRef = useRef(false);
+      const isRemoteUpdateRef = useRef(false);
+      const skipNextPushRef = useRef(true);
 
-      // Initialize GIS client on mount
-	      useEffect(() => {
-        const initGis = () => {
-          if (window.google && window.google.accounts && window.google.accounts.oauth2) {
-           const client = window.google.accounts.oauth2.initTokenClient({
-              client_id: GOOGLE_CLIENT_ID,
-              scope: 'https://www.googleapis.com/auth/drive.appdata',
-              callback: (tokenResponse) => {
-                if (tokenResponse && tokenResponse.access_token) {
-                  setDriveAccessToken(tokenResponse.access_token);
-                  localStorage.setItem('sf400_drive_token', tokenResponse.access_token);
-                  setDriveSyncStatus('Connected');
-                  if (pendingSyncActionRef.current) {
-                    const action = pendingSyncActionRef.current;
-                    pendingSyncActionRef.current = null;
-                    action(tokenResponse.access_token);
-                  } else {
-                    pullFromDrive(tokenResponse.access_token);
-                  }
-                }
-              },
-            });
-            setTokenClient(client);
-          } else {
-            setTimeout(initGis, 300);
-          }
-        };
-        initGis();
-      }, []);
+      const handleConfigureFirebase = () => {
+        const url = prompt(
+          'Enter Firebase Realtime Database URL\n(e.g. https://your-app.asia-southeast1.firebasedatabase.app):',
+          fbUrl
+        );
+        if (url === null) return;
+        const cleanUrl = url.trim().replace(/\/+$/, '');
+        const key = prompt('Enter your private Sync Key (matches your Firebase Rules):', fbKey);
+        if (key === null) return;
+        const cleanKey = key.trim();
 
-      const handleConnectDrive = () => {
-        if (!tokenClient) {
-          alert('Google Auth initializing. Please wait a moment.');
+        if (!cleanUrl || !cleanKey) {
+          localStorage.removeItem('sf400_fb_url');
+          localStorage.removeItem('sf400_fb_key');
+          setFbUrl('');
+          setFbKey('');
+          setFbSyncStatus('Not Configured');
           return;
         }
-        tokenClient.requestAccessToken({ prompt: '' });
+        localStorage.setItem('sf400_fb_url', cleanUrl);
+        localStorage.setItem('sf400_fb_key', cleanKey);
+        setFbUrl(cleanUrl);
+        setFbKey(cleanKey);
       };
 
-      // Locate or create the private sync file in appDataFolder
-      const getOrCreateDriveFile = async (token) => {
-        const cachedId = driveFileId || localStorage.getItem('sf400_drive_file_id');
-        if (cachedId && cachedId !== 'undefined') return cachedId;
+      const pushToFirebase = async (forceNow = false) => {
+        const dbRef = fbRefHolder.current;
+        if (!dbRef) return;
+        if (!forceNow && (!hasHydratedCloudRef.current || isRemoteUpdateRef.current)) return;
 
         try {
-          const searchRes = await fetch(
-            "https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=name='sf400-live-sync.json' and trashed=false",
-            { headers: { Authorization: `Bearer ${token}` } }
-          );
-          if (searchRes.status === 401) {
-            setDriveAccessToken(null);
-            localStorage.removeItem('sf400_drive_token');
-            setDriveSyncStatus('Disconnected');
-            return null;
-          }
-          const searchData = await searchRes.json();
-
-          if (searchData.files && searchData.files.length > 0) {
-            const id = searchData.files[0].id;
-            setDriveFileId(id);
-            localStorage.setItem('sf400_drive_file_id', id);
-            return id;
-          }
-
-          const meta = { name: 'sf400-live-sync.json', parents: ['appDataFolder'] };
-          const createRes = await fetch("https://www.googleapis.com/drive/v3/files", {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(meta)
-          });
-          if (createRes.status === 401) {
-            setDriveAccessToken(null);
-            localStorage.removeItem('sf400_drive_token');
-            setDriveSyncStatus('Disconnected');
-            return null;
-          }
-          const createData = await createRes.json();
-          if (createData.id) {
-            setDriveFileId(createData.id);
-            localStorage.setItem('sf400_drive_file_id', createData.id);
-            return createData.id;
-          }
-          return null;
-        } catch (e) {
-          return null;
-        }
-      };
-
-      // Pull latest state from Drive (Safe Parsing)
-      const pullFromDrive = async (overrideToken = null) => {
-        const token = overrideToken || driveAccessToken;
-        if (!token || isSyncingRef.current) return;
-
-        try {
-          isSyncingRef.current = true;
-          setDriveSyncStatus('Checking Drive...');
-          const fId = await getOrCreateDriveFile(token);
-	
-	if (!fId) {
-            setDriveSyncStatus('Disconnected');
-            return;
-        	  }
-
-          const res = await fetch(`https://www.googleapis.com/drive/v3/files/${fId}?alt=media`, {
-            headers: { Authorization: `Bearer ${token}` }
-          });
-
-          if (res.status === 401) {
-            requestFreshToken((newToken) => pullFromDrive(newToken));
-            return;
-          }
-
-          if (res.ok) {
-            const text = await res.text();
-            let remoteData = null;
-            try {
-              if (text && text.trim().length > 0) {
-                remoteData = JSON.parse(text);
-              }
-            } catch (parseErr) {
-              remoteData = null;
-            }
-
-            if (remoteData && remoteData.daysArchive && Object.keys(remoteData.daysArchive).length > 0) {
-              const localUpdate = Number(localStorage.getItem('sf400_last_local_update') || 0);
-              const remoteUpdate = Number(remoteData.updatedAt || 0);
-
-              // If remote is newer, adopt remote; otherwise push local up
-              if (remoteUpdate > localUpdate) {
-                setDaysArchive(remoteData.daysArchive);
-                if (remoteData.masterDb && remoteData.masterDb.length > 0) setMasterDb(remoteData.masterDb);
-                if (remoteData.mealPresets) setMealPresets(remoteData.mealPresets);
-                if (remoteData.protocolRules) setProtocolRules(prev => ({ ...prev, ...remoteData.protocolRules }));
-                if (remoteData.viewedDayIndex) setViewedDayIndex(remoteData.viewedDayIndex);
-                localStorage.setItem('sf400_last_local_update', String(remoteUpdate));
-              } else if (localUpdate > remoteUpdate) {
-                await pushToDrive(token);
-              }
-              setDriveSyncStatus('Synced ✓');
-            } else {
-              // Remote file is empty/blank: immediately push current local dataset to establish baseline
-              await pushToDrive(token);
-            }
-          }
-        } catch (err) {
-          console.error('Drive Sync Error:', err);
-          setDriveSyncStatus('Sync Error');
-        } finally {
-          isSyncingRef.current = false;
-        }
-      };
-
-      // Push latest state to Drive
-      const pushToDrive = async (overrideToken = null) => {
-        const token = overrideToken || driveAccessToken;
-        if (!token || isSyncingRef.current) return;
-
-        try {
-          isSyncingRef.current = true;
-          setDriveSyncStatus('Saving to Drive...');
-          const fId = await getOrCreateDriveFile(token);
-	if (!fId) {
-            setDriveSyncStatus('Disconnected');
-            return;
-          }
+          setFbSyncStatus('Saving...');
           const nowTs = Date.now();
-
           const payload = {
             version: 5,
             updatedAt: nowTs,
+            deviceId: deviceIdRef.current,
             daysArchive: pruneEmptyFutureDays(daysArchive, 105),
             viewedDayIndex,
             masterDb,
             mealPresets,
-            protocolRules
+            protocolRules,
+            pantryStock,
+            activeVariants
           };
-
-          const res = await fetch(`https://www.googleapis.com/upload/drive/v3/files/${fId}?uploadType=media`, {
-            method: 'PATCH',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(payload)
-          });
-
-          if (res.ok) {
-            localStorage.setItem('sf400_last_local_update', String(nowTs));
-            setDriveSyncStatus('Synced ✓');
-          } else if (res.status === 401) {
-            requestFreshToken((newToken) => pushToDrive(newToken));
-          } else {
-            setDriveSyncStatus('Upload Error');
-          }
+          await dbRef.set(payload);
+          localStorage.setItem('sf400_last_local_update', String(nowTs));
+          setFbSyncStatus('Live ✓');
         } catch (err) {
-          setDriveSyncStatus('Upload Error');
-        } finally {
-          isSyncingRef.current = false;
+          console.error('Firebase Push Error:', err);
+          setFbSyncStatus('Sync Error');
         }
       };
 
-      // Debounced push on changes (2.5s)
+      // Connect & subscribe to real-time updates
       useEffect(() => {
-        if (!driveAccessToken) return;
-        const timer = setTimeout(() => {
-          pushToDrive();
-        }, 2500);
-        return () => clearTimeout(timer);
-      }, [daysArchive, masterDb, mealPresets, protocolRules, driveAccessToken]);
+        if (!fbUrl || !fbKey || !window.firebase) return;
 
-      // Auto-pull when tab becomes active / window focused
+        try {
+          setFbSyncStatus('Connecting...');
+          const appName = 'sf400-rtdb';
+          const existing = window.firebase.apps.find(a => a.name === appName);
+          const fbApp = existing || window.firebase.initializeApp({ databaseURL: fbUrl }, appName);
+          const dbRef = fbApp.database().ref(`ledgers/${fbKey}`);
+          fbRefHolder.current = dbRef;
+
+          const listener = dbRef.on('value', (snapshot) => {
+            const remote = snapshot.val();
+            const localTs = Number(localStorage.getItem('sf400_last_local_update') || 0);
+
+            if (remote && remote.daysArchive && Object.keys(remote.daysArchive).length > 0) {
+              const remoteTs = Number(remote.updatedAt || 0);
+              // Adopt cloud state if cloud is newer (prevents stale mobile tab from overwriting laptop)
+              if (remoteTs > localTs && remote.deviceId !== deviceIdRef.current) {
+                isRemoteUpdateRef.current = true;
+                skipNextPushRef.current = true;
+                setDaysArchive(pruneEmptyFutureDays(remote.daysArchive, 105));
+                if (Array.isArray(remote.masterDb) && remote.masterDb.length > 0) {
+                  setMasterDb(normalizeMasterDbTags(remote.masterDb));
+                }
+                if (Array.isArray(remote.mealPresets)) setMealPresets(remote.mealPresets);
+                if (remote.protocolRules) setProtocolRules(prev => ({ ...prev, ...remote.protocolRules }));
+                if (remote.pantryStock) setPantryStock(remote.pantryStock);
+                if (remote.activeVariants) setActiveVariants(remote.activeVariants);
+                if (remote.viewedDayIndex) setViewedDayIndex(remote.viewedDayIndex);
+                localStorage.setItem('sf400_last_local_update', String(remoteTs));
+                setTimeout(() => { isRemoteUpdateRef.current = false; }, 150);
+              }
+              hasHydratedCloudRef.current = true;
+              setFbSyncStatus('Live ✓');
+            } else {
+              // First-time cloud initialization: seed cloud from current local dataset
+              hasHydratedCloudRef.current = true;
+              pushToFirebase(true);
+            }
+          }, (err) => {
+            console.error('Firebase Listener Error:', err);
+            setFbSyncStatus('Auth/Rule Error');
+          });
+
+          return () => {
+            dbRef.off('value', listener);
+            fbRefHolder.current = null;
+            hasHydratedCloudRef.current = false;
+          };
+        } catch (err) {
+          console.error('Firebase Init Error:', err);
+          setFbSyncStatus('Init Error');
+        }
+      }, [fbUrl, fbKey]);
+
+      // Debounced push on genuine local edits only (1.5s)
       useEffect(() => {
-        const onVisibilityFocus = () => {
-          if (document.visibilityState === 'visible' && driveAccessToken) {
-            pullFromDrive();
-          }
-        };
-        window.addEventListener('focus', onVisibilityFocus);
-        document.addEventListener('visibilitychange', onVisibilityFocus);
-        return () => {
-          window.removeEventListener('focus', onVisibilityFocus);
-          document.removeEventListener('visibilitychange', onVisibilityFocus);
-        };
-      }, [driveAccessToken]);
+        if (!fbUrl || !fbKey || !hasHydratedCloudRef.current || isRemoteUpdateRef.current) return;
+        if (skipNextPushRef.current) {
+          skipNextPushRef.current = false;
+          return;
+        }
+        const timer = setTimeout(() => {
+          pushToFirebase();
+        }, 1500);
+        return () => clearTimeout(timer);
+      }, [daysArchive, masterDb, mealPresets, protocolRules, pantryStock, activeVariants]);
 
 
       // Phase 1 UI Toggles
@@ -1357,7 +1284,7 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
               const maxClean = cleanKeys[cleanKeys.length - 1] || 105;
               setDaysArchive(cleaned);
               setViewedDayIndex(Math.min(parsed.viewedDayIndex || maxClean, maxClean));
-              if (parsed.masterDb && parsed.masterDb.length > 0) setMasterDb(parsed.masterDb);
+              if (parsed.masterDb && parsed.masterDb.length > 0) setMasterDb(normalizeMasterDbTags(parsed.masterDb));
               if (parsed.mealPresets) setMealPresets(parsed.mealPresets);
               if (parsed.protocolRules) setProtocolRules(prev => ({ ...prev, ...parsed.protocolRules }));
               alert(`Restored clean archive (Days ${cleanKeys[0]}–${maxClean}) successfully!`);
@@ -1615,28 +1542,27 @@ ${trailingRows}
                         <span className="font-mono text-[10px]">MD</span>
                       </button>
 
-                      {/* Google Drive Live Sync Dock */}
+                      {/* Firebase Live Sync Dock */}
                       <div className="border-t border-slate-800 pt-1.5 space-y-1">
                         <div className="flex items-center justify-between px-1 text-[11px]">
-                          <span className="text-slate-400">Drive Cloud Sync:</span>
-                          <span className="font-mono text-emerald-400 text-[10px] font-bold">{driveSyncStatus}</span>
+                          <span className="text-slate-400">Firebase Sync:</span>
+                          <span className="font-mono text-emerald-400 text-[10px] font-bold">{fbSyncStatus}</span>
                         </div>
-                        {!driveAccessToken ? (
+                        <button
+                          type="button"
+                          onClick={handleConfigureFirebase}
+                          className="w-full text-left px-2 py-1 rounded bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 font-mono text-[11px] cursor-pointer"
+                        >
+                          {fbUrl ? '⚙ Edit Firebase Config' : '☁ Connect Firebase DB'}
+                        </button>
+                        {fbUrl && fbKey && (
                           <button
                             type="button"
-                            onClick={handleConnectDrive}
-                            className="w-full text-left px-2 py-1 rounded bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 font-mono text-[11px] cursor-pointer"
+                            onClick={() => pushToFirebase(true)}
+                            className="w-full text-left px-2 py-1 rounded hover:bg-slate-800 text-emerald-300 font-mono text-[11px] cursor-pointer flex items-center justify-between"
                           >
-                            ☁ Connect Google Drive
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => pullFromDrive()}
-                            className="w-full text-left px-2 py-1 rounded hover:bg-slate-800 text-sky-300 font-mono text-[11px] cursor-pointer flex items-center justify-between"
-                          >
-                            <span>🔄 Sync Now</span>
-                            <span className="text-[10px] text-slate-500 font-sans">Force Pull</span>
+                            <span>⬆ Force Push Now</span>
+                            <span className="text-[10px] text-slate-500 font-sans">Local → Cloud</span>
                           </button>
                         )}
                       </div>
@@ -2049,6 +1975,7 @@ ${trailingRows}
                   paneer: masterDb.filter(d => d.stapleTag === 'paneer'),
                   dahi: masterDb.filter(d => d.stapleTag === 'dahi'),
                   milk: masterDb.filter(d => d.stapleTag === 'milk'),
+                  fruit: masterDb.filter(d => d.stapleTag === 'fruit'),
                   rusk: masterDb.filter(d => d.stapleTag === 'rusk'),
                   bread: masterDb.filter(d => d.stapleTag === 'bread'),
                   cheese: masterDb.filter(d => d.stapleTag === 'cheese')
@@ -2082,6 +2009,7 @@ ${trailingRows}
                 const dbSattu = masterDb.find(d => d.stapleTag === 'sattu') || { name: 'Rajdhani Chana Sattu', kcal: 411, protein: 23.0, carbs: 61.8, fat: 7.7, mode: '100g', baseQty: 100 };
                 const dbCheese = getResolvedStaple('cheese', variantPools.cheese, ['dlecta', 'mother dairy cheese']) || { name: 'Dlecta Processed Cheese Slice', kcal: 56, protein: 3.3, carbs: 0.8, fat: 4.4, mode: 'unit', baseQty: 1, unitMassG: 20 };
                 const dbButter = masterDb.find(d => (d.name || '').toLowerCase().includes('butter') && !(d.name || '').toLowerCase().includes('bhaji')) || { name: 'Amul Butter', kcal: 72, protein: 0.1, carbs: 0.1, fat: 8.0, mode: '100g', baseQty: 10 };
+                const dbFruit = getResolvedStaple('fruit', variantPools.fruit, ['banana', 'papaya', 'guava']) || { name: 'Fresh Banana (Peeled)', kcal: 89, protein: 1.1, carbs: 22.8, fat: 0.3, mode: '100g', baseQty: 100 };
 
                 const cards = [];
 
@@ -2271,6 +2199,45 @@ ${trailingRows}
                     items.push({ food: dbPaneer, qty: 50, isUnits: false });
                   }
                   pushCard('toast', 'Cheese Toast & Protein Bridge', 'Warm comfort carbs backed by dairy protein and calcium', items);
+                }
+
+                // 8. Standalone Dahi / Curd Bowl
+                if (pantryStock.dahi && remK >= 55) {
+                  const dahiG = remK >= 120 ? 150 : 100;
+                  pushCard('solo_dahi', `Plain Dahi Bowl (${dbDahi.name})`, 'Light probiotic dairy bowl for clean satiety', [
+                    { food: dbDahi, qty: dahiG, isUnits: false }
+                  ]);
+                }
+
+                // 9. Standalone Warm Milk Glass
+                if (pantryStock.milk && remK >= 70) {
+                  const milkMl = remK >= 150 ? 200 : 150;
+                  pushCard('solo_milk', `Warm Milk Glass (${dbMilk.name})`, 'Simple evening/night casein & calcium bridge', [
+                    { food: dbMilk, qty: milkMl, isUnits: false }
+                  ]);
+                }
+
+                // 10. Standalone Fresh Fruit Bowl
+                if (pantryStock.fruit && remK >= 40) {
+                  const kPerG = (dbFruit.kcal || 68) / (dbFruit.baseQty || 100);
+                  const cPerG = (dbFruit.carbs || 15) / (dbFruit.baseQty || 100);
+                  const maxByCarb = cPerG > 0 ? Math.floor(Math.max(15, remC190) / cPerG / 10) * 10 : 150;
+                  const maxByKcal = Math.floor(Math.min(remK, 140) / kPerG / 10) * 10;
+                  const fruitG = Math.min(150, Math.max(80, Math.min(maxByCarb, maxByKcal)));
+                  pushCard('solo_fruit', `Fresh Fruit Bowl (${dbFruit.name})`, 'Micronutrient-rich whole fruit portion within carb runway', [
+                    { food: dbFruit, qty: fruitG, isUnits: false }
+                  ]);
+                }
+
+                // 11. Fruit + Dairy Pairing Bowl
+                if (pantryStock.fruit && (pantryStock.dahi || pantryStock.milk) && remK >= 110) {
+                  const items = [{ food: dbFruit, qty: 100, isUnits: false }];
+                  if (pantryStock.dahi) {
+                    items.push({ food: dbDahi, qty: 100, isUnits: false });
+                  } else if (pantryStock.milk) {
+                    items.push({ food: dbMilk, qty: 150, isUnits: false });
+                  }
+                  pushCard('fruit_dairy', `Fruit & Dairy Bowl (${dbFruit.name})`, 'Balanced natural carbs paired with slow-digesting dairy', items);
                 }
 
                 const logMealOption = (itemsList) => {
