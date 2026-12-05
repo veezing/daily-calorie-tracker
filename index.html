@@ -8,10 +8,12 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="SF-400 Ledger v5" />
-  <title>SF-400 Protocol Ledger v5.3</title>
+  <title>SF-400 Protocol Ledger v6.2</title>
 
-  <!-- 1. BASELINE DATABASE (database.js) -->
+  <!-- 1. MODULAR ENGINE & BASELINE DATABASE -->
   <script src="./database.js"></script>
+  <script src="./engines.js"></script>
+  <script src="./sync.js"></script>
 
   <!-- 2. UI LIBRARIES -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -47,214 +49,37 @@
       protocolRules: {}
     };
 
-    const DEFAULT_MEAL_WINDOWS = [
-      { id: 'Meal 1', label: 'Meal 1 (Early Morning)' },
-      { id: 'Meal 2', label: 'Meal 2 (Breakfast)' },
-      { id: 'Meal 3', label: 'Meal 3 (Midday Refuel)' },
-      { id: 'Meal 4', label: 'Meal 4 (Lunch)' },
-      { id: 'Meal 5', label: 'Meal 5 (Street Refuel)' },
-      { id: 'Meal 6', label: 'Meal 6 (Evening Snack)' },
-      { id: 'Meal 7', label: 'Meal 7 (Dinner)' }
-    ];
+    const {
+      DEFAULT_MEAL_WINDOWS,
+      DAY_TYPE_TAGS,
+      CATEGORY_PREFIX_MAP,
+      PREFIX_CATEGORY_MAP,
+      CATEGORY_STAPLE_MAP,
+      DEFAULT_TAXONOMY,
+      TDEE_MODES,
+      QUICK_MEAL_PRESETS,
+      DEFAULT_HOUSEHOLD_SIZES,
+      DEFAULT_MED_REGIMENS,
+      MED_FREQUENCIES,
+      getNextRowIdForCategory,
+      getTodayProtocolDayIndex,
+      getDayIndexForDate,
+      getDefaultWindowNameForHour,
+      extractWindowDescriptor,
+      renumberWindowsList,
+      getHouseholdPresetsForItem,
+      getPrepModifiersForItem,
+      isRegimenScheduledOnDay,
+      getRegimenDoseCountOnDay,
+      getCalendarInfoForDay,
+      pruneEmptyFutureDays,
+      getDayMetrics,
+      getDayTdee,
+      findRedundantPrepRows,
+      exportCleanDatabaseJs
+    } = window.SF400Engines;
 
-    const DAY_TYPE_TAGS = [
-      'Active Fuel',
-      'Routine A',
-      'Routine B',
-      'Aerobic Road',
-      'Somatic Triage',
-      'Rest / Recovery'
-    ];
-
-    const CATEGORY_PREFIX_MAP = {
-      'Dals & Legumes': 'DL',
-      'Vegetables & Sabzis': 'VS',
-      'Paneer & Soy Mains': 'PN',
-      'Breakfast & Tiffin': 'BF',
-      'Breads & Bases': 'BR',
-      'Dairy & Protein Staples': 'DP',
-      'Rusks, Biscuits & Snacks': 'SN',
-      'Produce, Condiments & Oils': 'PC',
-      'Outside & Street Food': 'OS',
-      'Sweets & Treats': 'SW'
-    };
-
-    const PREFIX_CATEGORY_MAP = Object.fromEntries(
-      Object.entries(CATEGORY_PREFIX_MAP).map(([cat, pre]) => [pre, cat])
-    );
-
-    const CATEGORY_STAPLE_MAP = {
-      'Dals & Legumes': 'dal',
-      'Vegetables & Sabzis': 'sabzi',
-      'Paneer & Soy Mains': 'paneer',
-      'Breakfast & Tiffin': 'breakfast',
-      'Breads & Bases': 'roti'
-    };
-
-    const DEFAULT_TAXONOMY = Object.keys(CATEGORY_PREFIX_MAP);
-
-    function getNextRowIdForCategory(dbArray, categoryName) {
-      const prefix = CATEGORY_PREFIX_MAP[categoryName];
-      if (!prefix) return 'Custom';
-      let maxNum = 0;
-      (dbArray || []).forEach(item => {
-        const rid = (item.rowId || '').trim().toUpperCase();
-        if (rid.startsWith(prefix + '-')) {
-          const num = parseInt(rid.slice(prefix.length + 1), 10);
-          if (!isNaN(num) && num > maxNum) maxNum = num;
-        }
-      });
-      return `${prefix}-${String(maxNum + 1).padStart(2, '0')}`;
-    }
-
-    const TDEE_MODES = [
-      { id: 'rest', label: 'Rest Baseline (2,100)', kcal: 2100 },
-      { id: 'moderate', label: 'Moderate / Track (2,450)', kcal: 2450 },
-      { id: 'kinetic', label: 'High Kinetic / Sortie (2,700)', kcal: 2700 }
-    ];
-
-    const QUICK_MEAL_PRESETS = [
-      'Early Morning',
-      'Breakfast',
-      'Brunch',
-      'Midday Refuel',
-      'Lunch',
-      'Evening Snack',
-      'Street Refuel',
-      'Dinner',
-      'Late Night'
-    ];
-
-    function getTodayProtocolDayIndex() {
-      const baseDate = new Date(2026, 9, 24); // Oct 24, 2026 = Day 104
-      const now = new Date();
-      const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-      const diffDays = Math.round((todayMidnight - baseDate) / 86400000);
-      return Math.max(105, 104 + diffDays);
-    }
-
-    function getDayIndexForDate(year, month, day) {
-      const baseDate = new Date(2026, 9, 24);
-      const target = new Date(year, month, day);
-      return 104 + Math.round((target - baseDate) / 86400000);
-    }
-
-    function getDefaultWindowNameForHour() {
-      const h = new Date().getHours();
-      if (h < 8) return 'Early Morning';
-      if (h < 11) return 'Breakfast';
-      if (h < 13) return 'Brunch';
-      if (h < 16) return 'Lunch';
-      if (h < 19) return 'Evening Snack';
-      if (h < 22) return 'Dinner';
-      return 'Late Night';
-    }
-
-    function extractWindowDescriptor(label) {
-      if (!label) return 'Meal';
-      const m = label.match(/^Meal\s*\d+\s*\((.+)\)$/i);
-      if (m) return m[1].trim();
-      const stripped = label.replace(/^Meal\s*\d+\s*/i, '').trim();
-      return stripped || label.trim();
-    }
-
-    function renumberWindowsList(windows) {
-      return (windows || []).map((w, idx) => {
-        const desc = extractWindowDescriptor(w.label);
-        return {
-          ...w,
-          label: desc && desc.toLowerCase() !== `meal ${idx + 1}` ? `Meal ${idx + 1} (${desc})` : `Meal ${idx + 1}`
-        };
-      });
-    }
-
-    function sanitizeForFirebase(val) {
-      if (val === undefined) return null;
-      if (val === null || typeof val !== 'object') {
-        return (typeof val === 'number' && Number.isNaN(val)) ? 0 : val;
-      }
-      if (Array.isArray(val)) {
-        return val.map(v => sanitizeForFirebase(v));
-      }
-      const out = {};
-      Object.keys(val).forEach(k => {
-        if (val[k] !== undefined) {
-          out[k] = sanitizeForFirebase(val[k]);
-        }
-      });
-      return out;
-    }
-
-    function getCalendarInfoForDay(dayIndex) {
-      const baseDate = new Date(2026, 9, 24); // Month 9 = October
-      const diff = dayIndex - 104;
-      const target = new Date(baseDate.getTime() + diff * 86400000);
-      const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-      const wDay = weekdays[target.getDay()];
-      const mName = months[target.getMonth()];
-      const dNum = target.getDate();
-      return {
-        year: target.getFullYear(),
-        month: target.getMonth(),
-        dayOfMonth: dNum,
-        weekday: wDay,
-        dateStr: `${wDay}, ${mName} ${dNum}`,
-        isWednesday: target.getDay() === 3,
-        defaultLabel: `${wDay}, ${mName} ${dNum} — Active Fuel`
-      };
-    }
-
-    function pruneEmptyFutureDays(archiveObj, minProtectedDay = 105) {
-      const cleaned = {};
-      Object.keys(archiveObj || {}).forEach((k) => {
-        const idx = Number(k);
-        const d = archiveObj[k];
-        if (!d) return;
-        const hasItems = Array.isArray(d.items) && d.items.length > 0;
-        const hasManual = d.manualKcal !== null && d.manualKcal !== undefined && Number(d.manualKcal) > 0;
-        const bm = d.bodyMetrics || {};
-        const hasBody = Boolean(bm.weightKg || bm.waistCm || bm.chestCm || bm.bicepCm || bm.shouldersCm || bm.thighCm);
-        const anc = d.anchors || {};
-        const hasAnchors = Boolean(anc.waterMl > 0 || anc.zeroSodaCans > 0 || anc.b12Taken || anc.d3Taken);
-        const isPaused = Boolean(d.isPaused);
-        if (idx <= minProtectedDay || hasItems || hasManual || hasBody || hasAnchors || isPaused) {
-          cleaned[idx] = d;
-        }
-      });
-      return cleaned;
-    }
-
-    function getDayMetrics(dayObj) {
-      if (!dayObj) return { kcal: 0, protein: 0, carbs: 0, fat: 0 };
-      if (dayObj.items && dayObj.items.length > 0) {
-        const raw = dayObj.items.reduce((acc, item) => ({
-          kcal: acc.kcal + Number(item.kcal || 0),
-          protein: acc.protein + Number(item.protein || 0),
-          carbs: acc.carbs + Number(item.carbs || 0),
-          fat: acc.fat + Number(item.fat || 0)
-        }), { kcal: 0, protein: 0, carbs: 0, fat: 0 });
-        return {
-          kcal: Number(raw.kcal.toFixed(1)),
-          protein: Number(raw.protein.toFixed(1)),
-          carbs: Number(raw.carbs.toFixed(1)),
-          fat: Number(raw.fat.toFixed(1))
-        };
-      }
-      return {
-        kcal: Number((dayObj.manualKcal || 0).toFixed(1)),
-        protein: Number((dayObj.manualProtein || 0).toFixed(1)),
-        carbs: Number((dayObj.manualCarbs || 0).toFixed(1)),
-        fat: Number((dayObj.manualFat || 0).toFixed(1))
-      };
-    }
-
-    function getDayTdee(dayObj, defaultTdee = 2450) {
-      if (!dayObj) return defaultTdee;
-      const base = Number(dayObj.tdeeBase || defaultTdee);
-      const bonus = Number(dayObj.kineticBurnKcal || 0);
-      return Number((base + bonus).toFixed(0));
-    }
+    const { sanitizeForFirebase } = window.SF400Sync;
 
     function App() {
       const fileInputRef = useRef(null);
@@ -284,11 +109,72 @@
         const info = getCalendarInfoForDay(getTodayProtocolDayIndex());
         return { year: info.year, month: info.month };
       });
+      const [calRangeMode, setCalRangeMode] = useState(false);
+      const [calRangeStart, setCalRangeStart] = useState(null);
+      const [calRangeEnd, setCalRangeEnd] = useState(null);
+
+      // v6.1 Dynamic Meds & Supplements Regimens
+      const [medRegimens, setMedRegimens] = useState(() => {
+        const saved = localStorage.getItem('sf400_med_regimens');
+        if (saved) {
+          try {
+            const parsed = JSON.parse(saved);
+            if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+          } catch (e) {}
+        }
+        return DEFAULT_MED_REGIMENS;
+      });
+      useEffect(() => {
+        localStorage.setItem('sf400_med_regimens', JSON.stringify(medRegimens));
+      }, [medRegimens]);
+
+      const [newMedDraft, setNewMedDraft] = useState({
+        name: '',
+        type: 'supplement',
+        doseUnit: '1 tab',
+        frequency: 'daily',
+        dayOfWeek: 3,
+        totalCourseDoses: '',
+        priorDoses: '',
+        startDay: getTodayProtocolDayIndex()
+      });
+      const [showMedsDrawer, setShowMedsDrawer] = useState(false);
+
+      // v6.2 Customizable Household Measures (Katori / Cup / Roti / Spoon sizes)
+      const [householdSizes, setHouseholdSizes] = useState(() => {
+        const saved = localStorage.getItem('sf400_household_sizes');
+        if (saved) {
+          try { return { ...DEFAULT_HOUSEHOLD_SIZES, ...JSON.parse(saved) }; } catch (e) {}
+        }
+        return DEFAULT_HOUSEHOLD_SIZES;
+      });
+      useEffect(() => {
+        localStorage.setItem('sf400_household_sizes', JSON.stringify(householdSizes));
+      }, [householdSizes]);
+      const [showCalibrateBowls, setShowCalibrateBowls] = useState(false);
+
+      // v6.2 Meds Inline Editor State
+      const [editingMedId, setEditingMedId] = useState(null);
+      const [medEditDraft, setMedEditDraft] = useState({});
+
+      // v6.1/v6.2 Speed-Logging, Prep Matrix (Editable Ghee/Oil), Selective Presets & Chai Builder
+      const [activePrepId, setActivePrepId] = useState('base');
+      const [customFatG, setCustomFatG] = useState('0');
+      const [presetSearch, setPresetSearch] = useState('');
+      const [subsetPresetWindowId, setSubsetPresetWindowId] = useState(null);
+      const [subsetSelectedIds, setSubsetSelectedIds] = useState({});
+      const [subsetPresetName, setSubsetPresetName] = useState('');
+      const [multiSelectMode, setMultiSelectMode] = useState(false);
+      const [multiQueue, setMultiQueue] = useState([]);
+      const [showChaiBuilder, setShowChaiBuilder] = useState(false);
+      const [chaiConfig, setChaiConfig] = useState({ drink: 'Chai', milkId: '', sugarG: 6, volumeMl: 150, milkRatio: 0.6 });
+      const [quickToast, setQuickToast] = useState(null);
 
       const normalizeMasterDbTags = (list) => {
         const fruitIds = new Set(['PC-15', 'PC-16', 'PC-17']);
         return (list || []).map(item => {
           const rid = (item.rowId || '').trim().toUpperCase();
+          const lc = (item.name || '').toLowerCase();
           let updated = item;
           if (fruitIds.has(rid) && updated.stapleTag !== 'fruit') {
             updated = { ...updated, stapleTag: 'fruit' };
@@ -296,7 +182,9 @@
             updated = { ...updated, stapleTag: 'milk' };
           } else if (rid === 'DP-21' && updated.stapleTag !== 'cheese') {
             updated = { ...updated, stapleTag: 'cheese', baseUnit: '1 slice (20g)', unitMassG: 20 };
-          } else if (rid === 'BR-15' && updated.stapleTag !== 'bread') {
+          } else if (lc.includes('paratha') && updated.stapleTag !== 'roti') {
+            updated = { ...updated, stapleTag: 'roti' };
+          } else if (lc.includes('sandwich bread') && updated.stapleTag !== 'bread') {
             updated = { ...updated, stapleTag: 'bread' };
           }
           if (rid === 'DP-20' && updated.mode === 'unit') {
@@ -408,10 +296,18 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         setPopoverSearch('');
       };
 
+      const [loggingMode, setLoggingMode] = useState(() => localStorage.getItem('sf400_logging_mode') || 'precision');
+      useEffect(() => {
+        localStorage.setItem('sf400_logging_mode', loggingMode);
+      }, [loggingMode]);
+
       const [selectedDbItem, setSelectedDbItem] = useState(null);
       const [inputMode, setInputMode] = useState('mass');
       const [inputValue, setInputValue] = useState('100.0');
       const [pieceNote, setPieceNote] = useState('');
+      const [activeHouseholdId, setActiveHouseholdId] = useState(null);
+      const [householdMult, setHouseholdMult] = useState(1);
+      const [showExactInCasual, setShowExactInCasual] = useState(false);
       const [copiedReport, setCopiedReport] = useState(false);
       const [lastSavedText, setLastSavedText] = useState('✓ Auto-Saved Locally');
 
@@ -480,6 +376,8 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
           if (remote.protocolRules) setProtocolRules(prev => ({ ...prev, ...remote.protocolRules }));
           if (remote.pantryStock) setPantryStock(remote.pantryStock);
           if (remote.activeVariants) setActiveVariants(remote.activeVariants);
+          if (Array.isArray(remote.medRegimens)) setMedRegimens(remote.medRegimens);
+          if (remote.householdSizes) setHouseholdSizes(prev => ({ ...DEFAULT_HOUSEHOLD_SIZES, ...prev, ...remote.householdSizes }));
           localStorage.setItem('sf400_last_local_update', String(remoteTs));
           setTimeout(() => { isRemoteUpdateRef.current = false; }, 200);
           return true;
@@ -517,7 +415,9 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
             mealPresets,
             protocolRules,
             pantryStock,
-            activeVariants
+            activeVariants,
+            medRegimens,
+            householdSizes
           });
           await dbRef.set(payload);
           localStorage.setItem('sf400_last_local_update', String(nowTs));
@@ -534,10 +434,8 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
 
         try {
           setFbSyncStatus('Connecting...');
-          const appName = 'sf400-rtdb';
-          const existing = window.firebase.apps.find(a => a.name === appName);
-          const fbApp = existing || window.firebase.initializeApp({ databaseURL: fbUrl }, appName);
-          const dbRef = fbApp.database().ref(`ledgers/${fbKey}`);
+          const dbRef = window.SF400Sync.connect(fbUrl, fbKey);
+          if (!dbRef) return;
           fbRefHolder.current = dbRef;
 
           const listener = dbRef.on('value', (snapshot) => {
@@ -588,7 +486,7 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
           pushToFirebase();
         }, 1500);
         return () => clearTimeout(timer);
-      }, [daysArchive, masterDb, mealPresets, protocolRules, pantryStock, activeVariants]);
+      }, [daysArchive, masterDb, mealPresets, protocolRules, pantryStock, activeVariants, medRegimens, householdSizes]);
 
 
       // Phase 1 UI Toggles
@@ -687,24 +585,29 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         });
       };
 
-      // Dynamically add a meal window with sequential Meal 1, Meal 2... numbering
+      // Dynamically add a meal window with sequential Meal 1, Meal 2... numbering (Synchronous dropdown sync!)
       const handleQuickAddMealWindow = (descriptor) => {
-        let createdId = null;
+        const dup = activeMealWindows.find(w => extractWindowDescriptor(w.label).toLowerCase() === descriptor.toLowerCase());
+        if (dup) {
+          setSelectedMealWindow(dup.id);
+          return;
+        }
+        const nextId = `mw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         updateCurrentDay(base => {
           const existing = Array.isArray(base.mealWindows) ? base.mealWindows : [];
-          // If a window with the same descriptor already exists, just select it
-          const dup = existing.find(w => extractWindowDescriptor(w.label).toLowerCase() === descriptor.toLowerCase());
-          if (dup) {
-            createdId = dup.id;
-            return base;
-          }
-          const nextId = `mw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-          createdId = nextId;
+          if (existing.some(w => extractWindowDescriptor(w.label).toLowerCase() === descriptor.toLowerCase())) return base;
           const updated = renumberWindowsList([...existing, { id: nextId, label: descriptor }]);
           return { ...base, mealWindows: updated };
         });
-        if (createdId) setSelectedMealWindow(createdId);
+        setSelectedMealWindow(nextId);
       };
+
+      const activeTargetWindowLabel = useMemo(() => {
+        const found = activeMealWindows.find(w => w.id === selectedMealWindow);
+        if (found) return found.label;
+        if (activeMealWindows.length > 0) return activeMealWindows[activeMealWindows.length - 1].label;
+        return `Auto: Meal 1 (${getDefaultWindowNameForHour()})`;
+      }, [activeMealWindows, selectedMealWindow]);
 
       // Ensure a target window exists before logging any item (prevents orphan items on fresh days)
       const resolveTargetWindow = (base, preferredId) => {
@@ -732,52 +635,394 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         });
       };
 
-      // Protocol Pause / Trip Mode handlers
+      // Protocol Pause / Trip Mode handlers (with Cascading Resume!)
       const handleTogglePauseCurrentDay = () => {
-        updateCurrentDay(base => {
-          const nextPaused = !base.isPaused;
-          const datePrefix = (base.label && base.label.includes('—'))
-            ? base.label.split('—')[0].trim()
-            : calInfo.dateStr;
-          return {
-            ...base,
-            isPaused: nextPaused,
-            label: nextPaused ? `${datePrefix} — Paused / Trip` : `${datePrefix} — Active Fuel`
-          };
-        });
+        const currentlyPaused = Boolean(currentDayObj.isPaused);
+        if (currentlyPaused) {
+          // Resume Day X AND automatically cascade-unpause any contiguous future paused days (> X)
+          setDaysArchive(prev => {
+            const next = { ...prev };
+            let d = viewedDayIndex;
+            while (d === viewedDayIndex || (next[d] && next[d].isPaused)) {
+              const rec = next[d];
+              if (rec) {
+                const c = getCalendarInfoForDay(d);
+                const datePrefix = (rec.label && rec.label.includes('—')) ? rec.label.split('—')[0].trim() : c.dateStr;
+                const updated = { ...rec, isPaused: false, label: `${datePrefix} — Active Fuel` };
+                const hasData = (updated.items && updated.items.length > 0) ||
+                  Number(updated.manualKcal || 0) > 0 ||
+                  Boolean(updated.bodyMetrics?.weightKg) ||
+                  Number(updated.anchors?.waterMl || 0) > 0 ||
+                  Boolean(updated.anchors?.b12Taken || updated.anchors?.d3Taken) ||
+                  (updated.medLogs && Object.values(updated.medLogs).some(v => Number(v) > 0));
+                if (d > viewedDayIndex && !hasData) {
+                  delete next[d];
+                } else {
+                  next[d] = updated;
+                }
+              }
+              d++;
+              if (d - viewedDayIndex > 65) break;
+            }
+            return next;
+          });
+        } else {
+          updateCurrentDay(base => {
+            const datePrefix = (base.label && base.label.includes('—'))
+              ? base.label.split('—')[0].trim()
+              : calInfo.dateStr;
+            return { ...base, isPaused: true, label: `${datePrefix} — Paused / Trip` };
+          });
+        }
       };
 
-      const handlePauseMultiDayTrip = () => {
-        const startStr = prompt('Start Day Index for Trip / Pause (e.g. 165 for Dec 24):', String(viewedDayIndex));
-        if (!startStr) return;
-        const endStr = prompt('End Day Index for Trip / Pause (inclusive):', String(Number(startStr) + 3));
-        if (!endStr) return;
-        const sDay = parseInt(startStr, 10);
-        const eDay = parseInt(endStr, 10);
-        if (isNaN(sDay) || isNaN(eDay) || eDay < sDay || eDay - sDay > 60) {
-          alert('Please enter a valid day range (up to 60 days).');
+      const handleApplyCalendarTripRange = (startDayIdx, endDayIdx, pauseFlag = true) => {
+        const sDay = Math.min(startDayIdx, endDayIdx);
+        const eDay = Math.max(startDayIdx, endDayIdx);
+        if (eDay - sDay > 60) {
+          alert('Trip range is capped at 60 days.');
           return;
         }
         setDaysArchive(prev => {
           const next = { ...prev };
           for (let d = sDay; d <= eDay; d++) {
             const c = getCalendarInfoForDay(d);
-            const existing = next[d] || {
-              dayIndex: d,
-              label: `${c.dateStr} — Paused / Trip`,
-              items: [],
-              mealWindows: [],
-              manualKcal: null, manualProtein: null, manualCarbs: null, manualFat: null,
-              bodyMetrics: {},
-              anchors: { waterMl: 0, zeroSodaCans: 0, b12Taken: false, d3Taken: false },
-              tdeeBase: protocolRules.tdeeBaseline || 2450,
-              kineticBurnKcal: 0
-            };
-            next[d] = { ...existing, isPaused: true, label: `${c.dateStr} — Paused / Trip` };
+            if (pauseFlag) {
+              const existing = next[d] || {
+                dayIndex: d,
+                label: `${c.dateStr} — Paused / Trip`,
+                items: [],
+                mealWindows: [],
+                manualKcal: null, manualProtein: null, manualCarbs: null, manualFat: null,
+                bodyMetrics: {},
+                anchors: { waterMl: 0, zeroSodaCans: 0, b12Taken: false, d3Taken: false },
+                tdeeBase: protocolRules.tdeeBaseline || 2450,
+                kineticBurnKcal: 0
+              };
+              next[d] = { ...existing, isPaused: true, label: `${c.dateStr} — Paused / Trip` };
+            } else if (next[d] && next[d].isPaused) {
+              const updated = { ...next[d], isPaused: false, label: `${c.dateStr} — Active Fuel` };
+              const hasData = (updated.items && updated.items.length > 0) || Boolean(updated.bodyMetrics?.weightKg);
+              if (!hasData && d > calendarTodayIndex) delete next[d];
+              else next[d] = updated;
+            }
           }
           return next;
         });
-        alert(`Marked Days ${sDay}–${eDay} (${eDay - sDay + 1} days) as Paused / Trip Mode. They will be excluded from 7-day and lifetime averages.`);
+        setCalRangeMode(false);
+        setCalRangeStart(null);
+        setCalRangeEnd(null);
+        setShowCalendarPopover(false);
+      };
+
+      // Dynamic Meds & Supplements helpers for viewedDayIndex
+      const dayVisibleMedRegimens = useMemo(() => {
+        return medRegimens.filter(reg => {
+          const scheduled = isRegimenScheduledOnDay(reg, viewedDayIndex);
+          const takenCount = getRegimenDoseCountOnDay(reg, currentDayObj);
+          // Immutable history: always show if taken on this day, even if archived/ended later
+          return scheduled || takenCount > 0;
+        });
+      }, [medRegimens, viewedDayIndex, currentDayObj]);
+
+      const medSummaryStats = useMemo(() => {
+        let totalDue = 0;
+        let totalTaken = 0;
+        dayVisibleMedRegimens.forEach(reg => {
+          const target = Number(reg.dosesPerDay || 1);
+          const taken = getRegimenDoseCountOnDay(reg, currentDayObj);
+          if (reg.frequency !== 'prn') {
+            totalDue += target;
+            totalTaken += Math.min(taken, target);
+          } else if (taken > 0) {
+            totalDue += taken;
+            totalTaken += taken;
+          }
+        });
+        return { totalDue, totalTaken, count: dayVisibleMedRegimens.length };
+      }, [dayVisibleMedRegimens, currentDayObj]);
+
+      const getRegimenCumulativeDoses = (reg) => {
+        let total = Number(reg?.priorDoses || 0);
+        Object.values(daysArchive || {}).forEach(d => {
+          total += getRegimenDoseCountOnDay(reg, d);
+        });
+        return total;
+      };
+
+      const handleStartEditMed = (reg) => {
+        setEditingMedId(reg.id);
+        setMedEditDraft({
+          ...reg,
+          totalCourseDoses: reg.totalCourseDoses ?? '',
+          priorDoses: reg.priorDoses ?? 0
+        });
+      };
+
+      const handleSaveEditMed = () => {
+        if (!editingMedId) return;
+        const freqMeta = MED_FREQUENCIES.find(f => f.id === medEditDraft.frequency) || MED_FREQUENCIES[0];
+        setMedRegimens(prev => prev.map(r => r.id === editingMedId ? {
+          ...r,
+          name: (medEditDraft.name || r.name).trim(),
+          type: medEditDraft.type || r.type,
+          doseUnit: (medEditDraft.doseUnit || r.doseUnit).trim(),
+          frequency: freqMeta.id,
+          dosesPerDay: freqMeta.dosesPerDay,
+          dayOfWeek: Number(medEditDraft.dayOfWeek ?? r.dayOfWeek ?? 3),
+          totalCourseDoses: medEditDraft.totalCourseDoses !== '' && medEditDraft.totalCourseDoses !== null ? Number(medEditDraft.totalCourseDoses) : null,
+          priorDoses: Number(medEditDraft.priorDoses || 0),
+          startDay: Number(medEditDraft.startDay || r.startDay || 98)
+        } : r));
+        setEditingMedId(null);
+      };
+
+      const handleTapMedDose = (reg) => {
+        const target = Number(reg.dosesPerDay || 1);
+        const cur = getRegimenDoseCountOnDay(reg, currentDayObj);
+        const nextVal = reg.frequency === 'prn'
+          ? (cur >= 4 ? 0 : cur + 1)
+          : (cur >= target ? 0 : cur + 1);
+        updateCurrentDay(base => {
+          const nextMedLogs = { ...(base.medLogs || {}), [reg.id]: nextVal };
+          const nextAnchors = { ...(base.anchors || {}) };
+          if (reg.legacyKey) nextAnchors[reg.legacyKey] = nextVal > 0;
+          return { ...base, medLogs: nextMedLogs, anchors: nextAnchors };
+        });
+      };
+
+      const handleAddMedRegimen = () => {
+        if (!newMedDraft.name.trim()) { alert('Enter a supplement or medicine name.'); return; }
+        const freqMeta = MED_FREQUENCIES.find(f => f.id === newMedDraft.frequency) || MED_FREQUENCIES[0];
+        const reg = {
+          id: `reg-${Date.now()}`,
+          name: newMedDraft.name.trim(),
+          type: newMedDraft.type || 'supplement',
+          doseUnit: newMedDraft.doseUnit.trim() || '1 dose',
+          frequency: freqMeta.id,
+          dosesPerDay: freqMeta.dosesPerDay,
+          dayOfWeek: Number(newMedDraft.dayOfWeek ?? 3),
+          totalCourseDoses: newMedDraft.totalCourseDoses ? Number(newMedDraft.totalCourseDoses) : null,
+          priorDoses: Number(newMedDraft.priorDoses || 0),
+          startDay: Number(newMedDraft.startDay || viewedDayIndex),
+          endDay: null,
+          legacyKey: null
+        };
+        setMedRegimens(prev => [...prev, reg]);
+        setNewMedDraft({
+          name: '', type: 'supplement', doseUnit: '1 tab', frequency: 'daily',
+          dayOfWeek: 3, totalCourseDoses: '', priorDoses: '', startDay: viewedDayIndex
+        });
+      };
+
+      // Recent & Frequent 1-Tap Quick-Strip (scans last 14 days)
+      const recentFrequentItems = useMemo(() => {
+        const stats = {};
+        for (let d = viewedDayIndex; d >= Math.max(minDayIndex, viewedDayIndex - 14); d--) {
+          const day = daysArchive[d];
+          if (!day || !Array.isArray(day.items)) continue;
+          day.items.forEach(it => {
+            const key = (it.name || '').trim().toLowerCase();
+            if (!key) return;
+            if (!stats[key]) {
+              stats[key] = {
+                name: it.name,
+                count: 0,
+                lastMassG: it.massG,
+                lastUnits: it.units,
+                isUnit: it.isUnit || it.units !== undefined,
+                refUnit: it.refUnit,
+                kcal: it.kcal, protein: it.protein, carbs: it.carbs, fat: it.fat,
+                source: it.source
+              };
+            }
+            stats[key].count += 1;
+          });
+        }
+        return Object.values(stats).sort((a, b) => b.count - a.count).slice(0, 8);
+      }, [daysArchive, viewedDayIndex, minDayIndex]);
+
+      const triggerQuickToast = (msg, undoItemId = null) => {
+        setQuickToast({ msg, undoItemId });
+        setTimeout(() => {
+          setQuickToast(prev => (prev && prev.msg === msg ? null : prev));
+        }, 4000);
+      };
+
+      const handleQuickLogRecent = (rec) => {
+        const newId = `qlog-${Date.now()}`;
+        updateCurrentDay(base => {
+          const { windows, targetId } = resolveTargetWindow(base, selectedMealWindow);
+          const item = {
+            id: newId,
+            mealWindow: targetId,
+            name: rec.name,
+            ...(rec.isUnit && rec.lastUnits !== undefined ? { units: rec.lastUnits } : {}),
+            isUnit: Boolean(rec.isUnit),
+            refUnit: rec.refUnit,
+            massG: rec.lastMassG,
+            kcal: rec.kcal,
+            protein: rec.protein,
+            carbs: rec.carbs,
+            fat: rec.fat,
+            source: rec.source || 'Quick-Strip Repeat'
+          };
+          return { ...base, mealWindows: windows, items: [...(base.items || []), item] };
+        });
+        triggerQuickToast(`✓ Logged ${rec.name} (${rec.refUnit})`, newId);
+      };
+
+      const handleInlineRowQuickLog = (dbItem, e) => {
+        if (e) e.stopPropagation();
+        const isUnit = dbItem.mode === 'unit';
+        const presets = getHouseholdPresetsForItem(dbItem, householdSizes);
+        const qty = isUnit ? 1 : (loggingMode === 'casual' && presets[1] ? presets[1].qty : 100.0);
+        const ratio = isUnit ? 1 : (qty / 100.0);
+        const newId = `rowlog-${Date.now()}`;
+        const suffix = dbItem.mode === '100ml' ? 'ml' : 'g';
+        updateCurrentDay(base => {
+          const { windows, targetId } = resolveTargetWindow(base, selectedMealWindow);
+          const item = {
+            id: newId,
+            mealWindow: targetId,
+            name: dbItem.name,
+            ...(isUnit ? { units: 1 } : {}),
+            isUnit,
+            refUnit: isUnit ? `1 × ${dbItem.baseUnit}` : `${qty.toFixed(1)}${suffix}`,
+            massG: isUnit ? (dbItem.unitMassG || null) : qty,
+            kcal: Number((dbItem.kcal * ratio).toFixed(1)),
+            protein: Number((dbItem.protein * ratio).toFixed(1)),
+            carbs: Number((dbItem.carbs * ratio).toFixed(1)),
+            fat: Number((dbItem.fat * ratio).toFixed(1)),
+            source: `SF-400 quick log (${dbItem.rowId})`
+          };
+          return { ...base, mealWindows: windows, items: [...(base.items || []), item] };
+        });
+        triggerQuickToast(`✓ Logged ${dbItem.name}`, newId);
+      };
+
+      const handleToggleMultiQueueItem = (dbItem) => {
+        setMultiQueue(prev => {
+          const exists = prev.find(x => x.dbItem.id === dbItem.id);
+          if (exists) return prev.filter(x => x.dbItem.id !== dbItem.id);
+          const isUnit = dbItem.mode === 'unit';
+          const presets = getHouseholdPresetsForItem(dbItem, householdSizes);
+          const defQty = isUnit ? 1 : (loggingMode === 'casual' && presets[1] ? presets[1].qty : 100);
+          return [...prev, { dbItem, qty: defQty, isUnit }];
+        });
+      };
+
+      const handleCommitMultiQueue = () => {
+        if (multiQueue.length === 0) return;
+        const now = Date.now();
+        updateCurrentDay(base => {
+          const { windows, targetId } = resolveTargetWindow(base, selectedMealWindow);
+          const built = multiQueue.map((entry, idx) => {
+            const { dbItem, qty, isUnit } = entry;
+            const numQty = parseFloat(qty) || 0;
+            const ratio = isUnit ? numQty : (numQty / 100.0);
+            const suffix = dbItem.mode === '100ml' ? 'ml' : 'g';
+            return {
+              id: `batch-${now}-${idx}`,
+              mealWindow: targetId,
+              name: dbItem.name,
+              ...(isUnit ? { units: numQty } : {}),
+              isUnit,
+              refUnit: isUnit ? `${numQty} pc(s)` : `${numQty.toFixed(1)}${suffix}`,
+              massG: isUnit ? (dbItem.unitMassG ? Number((numQty * dbItem.unitMassG).toFixed(1)) : null) : numQty,
+              kcal: Number((dbItem.kcal * ratio).toFixed(1)),
+              protein: Number((dbItem.protein * ratio).toFixed(1)),
+              carbs: Number((dbItem.carbs * ratio).toFixed(1)),
+              fat: Number((dbItem.fat * ratio).toFixed(1)),
+              source: `Batch plate (${dbItem.rowId})`
+            };
+          });
+          return { ...base, mealWindows: windows, items: [...(base.items || []), ...built] };
+        });
+        const count = multiQueue.length;
+        setMultiQueue([]);
+        setMultiSelectMode(false);
+        triggerQuickToast(`✓ Logged ${count} items to plate!`);
+      };
+
+      const handleLogChaiBuilder = () => {
+        const milkPool = masterDb.filter(d => d.stapleTag === 'milk');
+        const chosenMilk = milkPool.find(m => m.id === chaiConfig.milkId) ||
+          milkPool.find(m => m.id === activeVariants.milk) ||
+          milkPool[0] ||
+          { name: 'Mother Dairy Cow Milk (Pouch)', kcal: 62, protein: 3.1, carbs: 4.5, fat: 3.5, mode: '100ml', baseQty: 100 };
+        const sugarDb = masterDb.find(d => (d.rowId || '').toUpperCase() === 'PC-02' || (d.name || '').toLowerCase().includes('crystal table sugar')) ||
+          { name: 'Crystal Table Sugar', kcal: 400, protein: 0, carbs: 100, fat: 0 };
+
+        const cupVol = parseFloat(chaiConfig.volumeMl) || 150;
+        const ratio = Number(chaiConfig.milkRatio ?? 0.6);
+        const milkMl = Number((cupVol * ratio).toFixed(1));
+        const ratioLabel = ratio >= 1 ? '100% Milk' : `${Math.round(ratio * 100)}:${Math.round((1 - ratio) * 100)} M:W`;
+        const sug = parseFloat(chaiConfig.sugarG) || 0;
+        const now = Date.now();
+        const itemsToAdd = [
+          {
+            id: `chai-m-${now}`,
+            name: chosenMilk.name,
+            refUnit: `${milkMl}ml milk (${cupVol}ml ${chaiConfig.drink}, ${ratioLabel})`,
+            massG: milkMl,
+            isUnit: false,
+            kcal: Number(((chosenMilk.kcal * milkMl) / 100).toFixed(1)),
+            protein: Number(((chosenMilk.protein * milkMl) / 100).toFixed(1)),
+            carbs: Number(((chosenMilk.carbs * milkMl) / 100).toFixed(1)),
+            fat: Number(((chosenMilk.fat * milkMl) / 100).toFixed(1)),
+            source: `1-Tap ${chaiConfig.drink} Builder`
+          }
+        ];
+        if (sug > 0) {
+          itemsToAdd.push({
+            id: `chai-s-${now + 1}`,
+            name: sugarDb.name,
+            refUnit: `${sug.toFixed(1)}g (${chaiConfig.drink})`,
+            massG: sug,
+            isUnit: false,
+            kcal: Number(((sugarDb.kcal * sug) / 100).toFixed(1)),
+            protein: 0,
+            carbs: Number(((sugarDb.carbs * sug) / 100).toFixed(1)),
+            fat: 0,
+            source: `1-Tap ${chaiConfig.drink} Builder`
+          });
+        }
+        updateCurrentDay(base => {
+          const { windows, targetId } = resolveTargetWindow(base, selectedMealWindow);
+          const bound = itemsToAdd.map(it => ({ ...it, mealWindow: targetId }));
+          return { ...base, mealWindows: windows, items: [...(base.items || []), ...bound] };
+        });
+        setShowChaiBuilder(false);
+        triggerQuickToast(`✓ Logged ${chaiConfig.drink} (${milkMl}ml milk + ${sug}g sugar)`);
+      };
+
+      const handleCloneYesterdayMeal = () => {
+        const prevDay = daysArchive[viewedDayIndex - 1];
+        if (!prevDay || !prevDay.items || prevDay.items.length === 0) {
+          alert(`No logged meals found on Day ${viewedDayIndex - 1} to clone.`);
+          return;
+        }
+        const prevWins = (prevDay.mealWindows || []).filter(w => prevDay.items.some(i => i.mealWindow === w.id));
+        if (prevWins.length === 0) return;
+        const winChoices = prevWins.map((w, idx) => `${idx + 1}. ${w.label}`).join('\n');
+        const pick = prompt(`Clone which meal from Day ${viewedDayIndex - 1} into ${activeTargetWindowLabel}?\n\n${winChoices}\n\nEnter number (1-${prevWins.length}):`, '1');
+        if (!pick) return;
+        const idx = parseInt(pick, 10) - 1;
+        const chosenWin = prevWins[idx];
+        if (!chosenWin) return;
+        const sourceItems = prevDay.items.filter(i => i.mealWindow === chosenWin.id);
+        const now = Date.now();
+        updateCurrentDay(base => {
+          const { windows, targetId } = resolveTargetWindow(base, selectedMealWindow);
+          const cloned = sourceItems.map((it, k) => ({
+            ...it,
+            id: `clone-${now}-${k}`,
+            mealWindow: targetId
+          }));
+          return { ...base, mealWindows: windows, items: [...(base.items || []), ...cloned] };
+        });
+        triggerQuickToast(`✓ Cloned ${sourceItems.length} items from D${viewedDayIndex - 1} ${chosenWin.label}`);
       };
 
       const weightTelemetry = useMemo(() => {
@@ -1221,14 +1466,45 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
       // Scale Logger
       const handleSelectDbItem = (item) => {
         setSelectedDbItem(item);
+        setHouseholdMult(1);
+        setActivePrepId('base');
+        setCustomFatG('0');
+        setShowExactInCasual(false);
+        const presets = getHouseholdPresetsForItem(item, householdSizes);
         if (item.mode === 'unit') {
           setInputMode('units');
           setInputValue('1');
+          const defPreset = presets.find(p => p.qty === 1) || presets[0];
+          setActiveHouseholdId(defPreset ? defPreset.id : null);
+          setPieceNote('');
+        } else if (loggingMode === 'casual' && presets.length > 0) {
+          const defPreset = presets[1] || presets[0];
+          setInputMode('mass');
+          setInputValue(String(defPreset.qty));
+          setActiveHouseholdId(defPreset.id);
+          setPieceNote(`1 × ${defPreset.label}`);
         } else {
           setInputMode('mass');
           setInputValue('100.0');
+          setActiveHouseholdId(null);
+          setPieceNote('');
         }
-        setPieceNote('');
+      };
+
+      const handleApplyHouseholdPreset = (preset, mult = 1) => {
+        if (!preset) return;
+        setActiveHouseholdId(preset.id);
+        setHouseholdMult(mult);
+        const totalQty = Number((preset.qty * mult).toFixed(1));
+        if (preset.isUnits) {
+          setInputMode('units');
+          setInputValue(String(totalQty));
+          setPieceNote(mult !== 1 ? `${mult}× ${preset.label}` : preset.label);
+        } else {
+          setInputMode('mass');
+          setInputValue(String(totalQty));
+          setPieceNote(`${mult === 1 ? '1×' : `${mult}×`} ${preset.label}`);
+        }
       };
 
       const scaledPreview = useMemo(() => {
@@ -1256,15 +1532,36 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
           refLabel = pieceNote ? `${pieceNote} (${val.toFixed(1)}${unitSuffix})` : `${val.toFixed(1)}${unitSuffix}`;
         }
 
+        const prepMods = getPrepModifiersForItem(selectedDbItem);
+        const activePrep = prepMods.find(m => m.id === activePrepId) || null;
+        let addK = 0, addP = 0, addC = 0, addF = 0;
+        const parsedCustomFat = parseFloat(customFatG);
+        if (activePrep && activePrep.id !== 'base') {
+          if (activePrep.id === 'custom_fat' || (!isNaN(parsedCustomFat) && parsedCustomFat >= 0 && customFatG !== '')) {
+            const fatGrams = isNaN(parsedCustomFat) ? (activePrep.defaultFatG || 0) : parsedCustomFat;
+            addF = fatGrams;
+            addK = fatGrams * 9.0;
+            addC = activePrep.c ? activePrep.c * (activePrep.per100 ? (effectiveMassG / 100.0) : 1.0) : 0;
+            refLabel = `${refLabel} • +${fatGrams}g Ghee/Oil`;
+          } else {
+            const mult = activePrep.per100 ? (effectiveMassG / 100.0) : 1.0;
+            addK = activePrep.kcal * mult;
+            addP = activePrep.p * mult;
+            addC = activePrep.c * mult;
+            addF = activePrep.f * mult;
+            refLabel = `${refLabel} • ${activePrep.label}`;
+          }
+        }
+
         return {
           ratio, effectiveMassG,
-          kcal: Number((selectedDbItem.kcal * ratio).toFixed(1)),
-          protein: Number((selectedDbItem.protein * ratio).toFixed(1)),
-          carbs: Number((selectedDbItem.carbs * ratio).toFixed(1)),
-          fat: Number((selectedDbItem.fat * ratio).toFixed(1)),
+          kcal: Number(((selectedDbItem.kcal * ratio) + addK).toFixed(1)),
+          protein: Number(((selectedDbItem.protein * ratio) + addP).toFixed(1)),
+          carbs: Number(((selectedDbItem.carbs * ratio) + addC).toFixed(1)),
+          fat: Number(((selectedDbItem.fat * ratio) + addF).toFixed(1)),
           refLabel
         };
-      }, [selectedDbItem, inputMode, inputValue, pieceNote]);
+      }, [selectedDbItem, inputMode, inputValue, pieceNote, activePrepId, customFatG]);
 
       const handleAddFromScale = () => {
         if (!selectedDbItem) return;
@@ -1443,43 +1740,38 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         const fallback = activeMealWindows.find(w => w.id !== windowId)?.id || 'Meal 1';
         setSelectedMealWindow(fallback);
       };
-      const handleSaveWindowAsPreset = (windowId, windowLabel) => {
+      const handleOpenSubsetPresetPicker = (windowId, windowLabel) => {
         const windowItems = (currentDayObj.items || []).filter(i => i.mealWindow === windowId);
         if (windowItems.length === 0) return;
-        const presetName = prompt(`Name this Curated Meal Preset (from ${windowLabel}):`, `My ${windowId} Stack`);
-        if (!presetName || !presetName.trim()) return;
-        const cleanName = presetName.trim();
+        const initChecked = {};
+        windowItems.forEach(i => { initChecked[i.id] = true; });
+        setSubsetSelectedIds(initChecked);
+        setSubsetPresetName(`My ${extractWindowDescriptor(windowLabel)} Stack`);
+        setSubsetPresetWindowId(windowId);
+      };
+
+      const handleCommitSubsetPreset = (windowId) => {
+        const windowItems = (currentDayObj.items || []).filter(i => i.mealWindow === windowId && subsetSelectedIds[i.id]);
+        if (windowItems.length === 0) {
+          alert('Select at least 1 item to save as a preset.');
+          return;
+        }
+        const cleanName = (subsetPresetName || '').trim();
+        if (!cleanName) { alert('Enter a name for this preset.'); return; }
+
         const newPreset = {
           id: `preset-${Date.now()}`,
           name: cleanName,
           items: windowItems.map(i => ({
             name: i.name, refUnit: i.refUnit, massG: i.massG,
+            ...(i.units !== undefined ? { units: i.units } : {}),
+            isUnit: Boolean(i.isUnit),
             kcal: i.kcal, protein: i.protein, carbs: i.carbs, fat: i.fat, source: i.source
           }))
         };
         setMealPresets(prev => [newPreset, ...prev]);
-
-        const totalKcal = Number(windowItems.reduce((s, i) => s + Number(i.kcal || 0), 0).toFixed(1));
-        const totalP = Number(windowItems.reduce((s, i) => s + Number(i.protein || 0), 0).toFixed(1));
-        const totalC = Number(windowItems.reduce((s, i) => s + Number(i.carbs || 0), 0).toFixed(1));
-        const totalF = Number(windowItems.reduce((s, i) => s + Number(i.fat || 0), 0).toFixed(1));
-        const totalMass = Number(windowItems.reduce((s, i) => s + Number(i.massG || 0), 0).toFixed(1));
-
-        if (confirm(`Saved "${cleanName}" to 1-Click Meal Presets!\n\nAlso add "${cleanName}" (${totalKcal} kcal | ${totalP}g P) as a single row in Master Reference DB?`)) {
-          const newDbRow = {
-            id: `db-preset-${Date.now()}`,
-            rowId: `Preset`,
-            category: 'Curated Meals',
-            name: cleanName,
-            baseUnit: `1 serving (${totalMass}g total)`,
-            mode: 'unit',
-            baseQty: 1.0,
-            unitMassG: totalMass > 0 ? totalMass : 100.0,
-            kcal: totalKcal, protein: totalP, carbs: totalC, fat: totalF,
-            source: `Curated Composite (${windowItems.map(x => x.name).join(' + ')})`
-          };
-          setMasterDb(prev => [newDbRow, ...prev]);
-        }
+        setSubsetPresetWindowId(null);
+        triggerQuickToast(`★ Saved preset "${cleanName}" (${windowItems.length} items)`);
       };
 
       const handleUnpackPresetToWindow = (preset) => {
@@ -1533,7 +1825,9 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
           viewedDayIndex: Math.min(viewedDayIndex, latestCleanDay),
           masterDb,
           mealPresets,
-          protocolRules
+          protocolRules,
+          medRegimens,
+          householdSizes
         };
         const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
@@ -1556,9 +1850,15 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
               const maxClean = cleanKeys[cleanKeys.length - 1] || 105;
               setDaysArchive(cleaned);
               setViewedDayIndex(Math.min(parsed.viewedDayIndex || maxClean, maxClean));
-              if (parsed.masterDb && parsed.masterDb.length > 0) setMasterDb(normalizeMasterDbTags(parsed.masterDb));
+              if (parsed.masterDb && parsed.masterDb.length > 0) {
+                if (confirm(`Also overwrite your current Master DB (${masterDb.length} rows) with the database inside this JSON backup (${parsed.masterDb.length} rows)?\n\nClick OK to restore everything (Logs + DB), or Cancel to restore ONLY your Daily Logs & Presets while keeping your clean Master DB.`)) {
+                  setMasterDb(normalizeMasterDbTags(parsed.masterDb));
+                }
+              }
               if (parsed.mealPresets) setMealPresets(parsed.mealPresets);
               if (parsed.protocolRules) setProtocolRules(prev => ({ ...prev, ...parsed.protocolRules }));
+              if (Array.isArray(parsed.medRegimens)) setMedRegimens(parsed.medRegimens);
+              if (parsed.householdSizes) setHouseholdSizes(prev => ({ ...DEFAULT_HOUSEHOLD_SIZES, ...prev, ...parsed.householdSizes }));
               alert(`Restored clean archive (Days ${cleanKeys[0]}–${maxClean}) successfully!`);
             }
           } catch (err) {
@@ -1610,13 +1910,18 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         if (currentBody.weightKg) {
           extraLines.push(`- **Morning Scale Weight:** ${currentBody.weightKg} kg (${calInfo.isWednesday ? 'Official Wednesday Weekly Anchor' : `7-Day Rolling Avg: ${trailingMetrics.avgWeight7d || currentBody.weightKg} kg`})`);
         }
-        if (currentAnchors.waterMl > 0 || currentAnchors.zeroSodaCans > 0 || currentAnchors.b12Taken || currentAnchors.d3Taken) {
+        const takenMedsList = dayVisibleMedRegimens
+          .map(reg => ({ reg, cnt: getRegimenDoseCountOnDay(reg, currentDayObj) }))
+          .filter(x => x.cnt > 0);
+        if (currentAnchors.waterMl > 0 || currentAnchors.zeroSodaCans > 0 || takenMedsList.length > 0) {
           const aParts = [];
           if (currentAnchors.waterMl > 0) aParts.push(`Water: ${(currentAnchors.waterMl / 1000).toFixed(2)}L (${currentAnchors.waterMl} ml)`);
           if (currentAnchors.zeroSodaCans > 0) aParts.push(`Zero-Cal Soda: ${currentAnchors.zeroSodaCans} unit(s)`);
-          if (protocolRules.enableB12Tracker && currentAnchors.b12Taken) aParts.push(`Oral B12: ✓`);
-          if (protocolRules.enableD3Tracker && currentAnchors.d3Taken) aParts.push(`Weekly Vit D3: ✓`);
-          extraLines.push(`- **Hydration & Micro Anchors:** ${aParts.join(' | ')}`);
+          takenMedsList.forEach(({ reg, cnt }) => {
+            const target = Number(reg.dosesPerDay || 1);
+            aParts.push(target > 1 ? `${reg.name}: ${cnt}/${target} ✓` : `${reg.name}: ✓`);
+          });
+          extraLines.push(`- **Hydration & Micro / Meds Anchors:** ${aParts.join(' | ')}`);
         }
 
         return `### 1. Final Itemized Food Log: Day ${dIdx} (${currentDayObj.label})
@@ -1663,7 +1968,7 @@ ${trailingRows}
 - **Cumulative Lifetime Energy Intake:** ${trailingMetrics.lifetimeTotalKcal.toLocaleString('en-US', { minimumFractionDigits: 1 })} kcal
 - **Cumulative Lifetime Daily Average:**
   $$\\frac{${trailingMetrics.lifetimeTotalKcal.toLocaleString('en-US', { minimumFractionDigits: 1 })}\\text{ kcal}}{${dIdx}\\text{ days}} = \\mathbf{${trailingMetrics.lifetimeDailyAvg.toLocaleString('en-US', { minimumFractionDigits: 2 })}\\text{ kcal/day}}$$`;
-      }, [viewedDayIndex, currentDayObj, activeMealWindows, dailyTotals, trailingMetrics, rolling48Hr, protocolRules, currentDayTdee, currentBody, currentAnchors, calInfo]);
+      }, [viewedDayIndex, currentDayObj, activeMealWindows, dailyTotals, trailingMetrics, rolling48Hr, protocolRules, currentDayTdee, currentBody, currentAnchors, calInfo, dayVisibleMedRegimens]);
 
       const filteredDb = useMemo(() => {
         return masterDb.filter(item => {
@@ -1671,7 +1976,7 @@ ${trailingRows}
           const q = searchQuery.trim().toLowerCase();
           const matchesSearch = !q || item.name.toLowerCase().includes(q) || (item.rowId || '').toLowerCase().includes(q);
           return matchesCat && matchesSearch;
-        });
+        }).sort((a, b) => compareRowIds(a.rowId, b.rowId));
       }, [masterDb, categoryFilter, searchQuery]);
 
       const handleSort = (key) => {
@@ -1798,16 +2103,62 @@ ${trailingRows}
                             }}
                             className="flex-1 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 font-mono text-[11px] font-bold cursor-pointer"
                           >
-                            ⚡ Jump to Today (D{calendarTodayIndex})
+                            ⚡ Today (D{calendarTodayIndex})
                           </button>
                           <button
                             type="button"
-                            onClick={() => setShowCalendarPopover(false)}
+                            onClick={() => {
+                              setCalRangeMode(!calRangeMode);
+                              setCalRangeStart(null);
+                              setCalRangeEnd(null);
+                            }}
+                            className={`px-2 py-1 rounded font-mono text-[11px] border cursor-pointer ${
+                              calRangeMode
+                                ? 'bg-amber-500/25 text-amber-200 border-amber-400 font-bold'
+                                : 'bg-slate-900 text-amber-300 border-slate-700 hover:border-amber-500/50'
+                            }`}
+                            title="Select Start & End dates to Pause / Unpause a Trip"
+                          >
+                            ✈ Trip Range
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => { setShowCalendarPopover(false); setCalRangeMode(false); }}
                             className="px-2 py-1 rounded bg-slate-900 text-slate-400 hover:text-white border border-slate-700 cursor-pointer"
                           >
                             ✕
                           </button>
                         </div>
+
+                        {calRangeMode && (
+                          <div className="bg-amber-950/40 border border-amber-500/40 rounded-lg p-2 space-y-1.5 text-[11px] font-mono">
+                            <div className="text-amber-200">
+                              {!calRangeStart
+                                ? '1. Tap Start Date on calendar'
+                                : !calRangeEnd
+                                ? `Start: D${calRangeStart} → 2. Tap End Date`
+                                : `Selected: D${Math.min(calRangeStart, calRangeEnd)}–D${Math.max(calRangeStart, calRangeEnd)} (${Math.abs(calRangeEnd - calRangeStart) + 1}d)`}
+                            </div>
+                            {calRangeStart && calRangeEnd && (
+                              <div className="flex gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleApplyCalendarTripRange(calRangeStart, calRangeEnd, true)}
+                                  className="flex-1 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer"
+                                >
+                                  ⏸ Pause Range
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleApplyCalendarTripRange(calRangeStart, calRangeEnd, false)}
+                                  className="flex-1 py-1 rounded bg-emerald-600/30 hover:bg-emerald-600/40 text-emerald-200 border border-emerald-500/40 font-bold cursor-pointer"
+                                >
+                                  ▶ Clear Pause
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
 
                         <div className="grid grid-cols-7 gap-1 text-center font-mono text-[10px] text-slate-500">
                           {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map(w => <div key={w}>{w}</div>)}
@@ -1831,12 +2182,23 @@ ${trailingRows}
                                 type="button"
                                 disabled={disabled}
                                 onClick={() => {
+                                  if (calRangeMode) {
+                                    if (!calRangeStart || (calRangeStart && calRangeEnd)) {
+                                      setCalRangeStart(dIdx);
+                                      setCalRangeEnd(null);
+                                    } else {
+                                      setCalRangeEnd(dIdx);
+                                    }
+                                    return;
+                                  }
                                   setViewedDayIndex(dIdx);
                                   setShowCalendarPopover(false);
                                 }}
                                 className={`p-1 rounded border text-center flex flex-col items-center justify-center transition ${
                                   disabled
                                     ? 'bg-slate-950 border-slate-900 text-slate-700 cursor-not-allowed'
+                                    : (calRangeMode && calRangeStart && ((dIdx === calRangeStart) || (calRangeEnd && dIdx >= Math.min(calRangeStart, calRangeEnd) && dIdx <= Math.max(calRangeStart, calRangeEnd))))
+                                    ? 'bg-amber-500/35 border-amber-400 text-white font-bold cursor-pointer'
                                     : isViewed
                                     ? 'bg-emerald-500/25 border-emerald-400 text-white font-bold cursor-pointer'
                                     : isToday
@@ -1989,10 +2351,18 @@ ${trailingRows}
                         </button>
                         <button
                           type="button"
-                          onClick={() => { handlePauseMultiDayTrip(); setShowHeaderMenu(false); }}
+                          onClick={() => {
+                            const info = getCalendarInfoForDay(viewedDayIndex);
+                            setCalViewMonth({ year: info.year, month: info.month });
+                            setCalRangeMode(true);
+                            setCalRangeStart(null);
+                            setCalRangeEnd(null);
+                            setShowCalendarPopover(true);
+                            setShowHeaderMenu(false);
+                          }}
                           className="w-full text-left px-2 py-1 rounded hover:bg-slate-800 text-amber-200 font-mono text-[11px] cursor-pointer"
                         >
-                          📅 Pause Multi-Day Range...
+                          📅 Pick Trip Range on Calendar
                         </button>
                       </div>
 
@@ -2014,24 +2384,44 @@ ${trailingRows}
                         </button>
                       </div>
 
-                      {/* Visibility Toggles */}
+                      {/* Logging Mode Switcher (v6.0) */}
                       <div className="border-t border-slate-800 pt-1.5 space-y-1">
-                        <label className="flex items-center gap-2 px-1 text-[11px] text-slate-300 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={protocolRules.enableB12Tracker}
-                            onChange={(e) => setProtocolRules(p => ({ ...p, enableB12Tracker: e.target.checked }))}
-                          />
-                          <span>Show B12 Tracker</span>
-                        </label>
-                        <label className="flex items-center gap-2 px-1 text-[11px] text-slate-300 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={protocolRules.enableD3Tracker}
-                            onChange={(e) => setProtocolRules(p => ({ ...p, enableD3Tracker: e.target.checked }))}
-                          />
-                          <span>Show Vit D3 Tracker</span>
-                        </label>
+                        <div className="px-1 text-[10px] font-mono uppercase text-slate-400">⚖ Logging Mode</div>
+                        <div className="grid grid-cols-2 gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setLoggingMode('precision')}
+                            className={`py-1 px-1.5 rounded text-[10px] font-mono border cursor-pointer ${
+                              loggingMode === 'precision'
+                                ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400 font-bold'
+                                : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
+                            }`}
+                          >
+                            SF-400 (g)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLoggingMode('casual')}
+                            className={`py-1 px-1.5 rounded text-[10px] font-mono border cursor-pointer ${
+                              loggingMode === 'casual'
+                                ? 'bg-sky-500/25 text-sky-200 border-sky-400 font-bold'
+                                : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
+                            }`}
+                          >
+                            Casual (🥣)
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Meds & Supps Shortcut */}
+                      <div className="border-t border-slate-800 pt-1.5">
+                        <button
+                          type="button"
+                          onClick={() => { setActiveTab('meds'); setShowHeaderMenu(false); }}
+                          className="w-full text-left px-2 py-1 rounded hover:bg-slate-800 text-violet-300 font-mono text-[11px] cursor-pointer"
+                        >
+                          💊 Manage Meds &amp; Supps...
+                        </button>
                       </div>
                     </div>
                   )}
@@ -2083,34 +2473,24 @@ ${trailingRows}
                     </button>
                   </div>
 
-                  {/* B12 Tracker */}
-                  {protocolRules.enableB12Tracker && (
+                  {/* Compact Meds & Supps Status Pill (Zero Header Bloat) */}
+                  {medSummaryStats.count > 0 && (
                     <button
                       type="button"
-                      onClick={() => updateCurrentDay(b => ({ ...b, anchors: { ...currentAnchors, b12Taken: !currentAnchors.b12Taken } }))}
-                      className={`px-2 py-0.5 rounded font-mono text-[11px] border cursor-pointer ${
-                        currentAnchors.b12Taken
+                      onClick={() => {
+                        setActiveTab('dashboard');
+                        setShowMedsDrawer(prev => !prev);
+                      }}
+                      className={`px-2 py-0.5 rounded font-mono text-[11px] border cursor-pointer transition ${
+                        medSummaryStats.totalDue > 0 && medSummaryStats.totalTaken >= medSummaryStats.totalDue
                           ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 font-bold'
-                          : 'bg-slate-900 text-slate-400 border-slate-800 hover:border-slate-700'
+                          : 'bg-violet-500/15 text-violet-200 border-violet-500/40 hover:bg-violet-500/25 font-bold'
                       }`}
+                      title="Toggle Meds & Supplements Drawer"
                     >
-                      {currentAnchors.b12Taken ? '✓ B12' : '○ B12'}
-                    </button>
-                  )}
-
-                  {/* D3 Tracker — strictly visible on Wednesdays */}
-                  {protocolRules.enableD3Tracker && calInfo.isWednesday && (
-                    <button
-                      type="button"
-                      onClick={() => updateCurrentDay(b => ({ ...b, anchors: { ...currentAnchors, d3Taken: !currentAnchors.d3Taken } }))}
-                      className={`px-2 py-0.5 rounded font-mono text-[11px] border cursor-pointer ${
-                        currentAnchors.d3Taken
-                          ? 'bg-amber-500/25 text-amber-200 border-amber-500/50 font-bold'
-                          : 'bg-amber-500/15 text-amber-300 border-amber-500/40 animate-pulse font-bold'
-                      }`}
-                      title="Weekly Wednesday Vitamin D3 Anchor"
-                    >
-                      {currentAnchors.d3Taken ? '✓ Vit D3' : '★ Take D3'}
+                      {medSummaryStats.totalDue > 0 && medSummaryStats.totalTaken >= medSummaryStats.totalDue
+                        ? `✓ Meds ${medSummaryStats.totalTaken}/${medSummaryStats.totalDue}`
+                        : `💊 Meds ${medSummaryStats.totalTaken}/${medSummaryStats.totalDue} ▾`}
                     </button>
                   )}
                 </div>
@@ -2146,7 +2526,8 @@ ${trailingRows}
                 { id: 'studio', label: '2. Entry Studio (Log)' },
                 { id: 'trailing', label: '3. Trailing 7-Day History' },
                 { id: 'database', label: `4. Master DB (${masterDb.length})` },
-                { id: 'export', label: '5. Markdown Output' }
+                { id: 'export', label: '5. Markdown Output' },
+                { id: 'meds', label: `6. Meds & Supps (${medRegimens.filter(r => !r.endDay).length})` }
               ].map((t) => (
                 <button
                   key={t.id}
@@ -2219,202 +2600,252 @@ ${trailingRows}
                     </div>
                   </div>
                 )}
-                {/* 2. SIX TELEMETRY CARDS */}
-                <section className="grid grid-cols-2 lg:grid-cols-6 gap-3">
-              {/* Daily Energy */}
-              <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5">
-                <div className="text-[11px] text-slate-400 uppercase">Day {viewedDayIndex} Energy</div>
-                <div className="text-xl font-bold font-mono text-white mt-1">
-                  {dailyTotals.kcal.toFixed(1)} <span className="text-xs font-normal text-slate-400">kcal</span>
-                </div>
-                <div className={`text-xs font-mono mt-1 ${dailyTotals.deltaCeiling <= 0 ? 'text-emerald-400' : 'text-amber-400'}`}>
-                  {dailyTotals.deltaCeiling >= 0 ? `+${dailyTotals.deltaCeiling.toFixed(1)}` : dailyTotals.deltaCeiling.toFixed(1)} vs 1600
-                </div>
-              </div>
+                {/* 2. UNIFIED 2-ROW COMMAND GRID (8 EQUAL-WEIGHT CARDS) */}
+                <section className="space-y-3">
+                  {/* ROW 1: ENERGY, 48-HR FLOAT, NET DEFICIT & SCALE WEIGHT */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    {/* Card 1: Today's Energy */}
+                    <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex flex-col justify-between">
+                      <div className="flex items-center justify-between text-[11px] text-slate-400 uppercase font-semibold">
+                        <span>Day {viewedDayIndex} Energy</span>
+                        <span className="font-mono text-[10px] text-slate-500">1,600 cap</span>
+                      </div>
+                      <div className="text-xl sm:text-2xl font-bold font-mono text-white mt-1">
+                        {dailyTotals.kcal.toFixed(1)} <span className="text-xs font-normal text-slate-400">kcal</span>
+                      </div>
+                      <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-2">
+                        <div
+                          className={`h-full ${dailyTotals.kcal <= 1600 ? 'bg-emerald-500' : 'bg-amber-500'}`}
+                          style={{ width: `${Math.min(100, (dailyTotals.kcal / 1600) * 100)}%` }}
+                        />
+                      </div>
+                      <div className={`text-[11px] font-mono mt-1.5 font-semibold ${dailyTotals.remainingKcalRunway >= 0 ? 'text-emerald-400' : 'text-amber-400'}`}>
+                        {dailyTotals.remainingKcalRunway >= 0
+                          ? `${dailyTotals.remainingKcalRunway.toFixed(1)} kcal runway left`
+                          : `+${Math.abs(dailyTotals.remainingKcalRunway).toFixed(1)} kcal over cap`}
+                      </div>
+                    </div>
 
-              {/* 48-Hour Float */}
-              <div className="bg-slate-900 border border-indigo-500/30 rounded-xl p-3.5">
-                <div className="flex items-center justify-between text-[11px] text-indigo-300 uppercase font-semibold">
-                  <span>48-Hr Float</span>
-                  <span className="font-mono text-[10px]">D{rolling48Hr.prevIdx}+D{viewedDayIndex}</span>
-                </div>
-                <div className="text-xl font-bold font-mono text-indigo-200 mt-1">
-                  {rolling48Hr.avg48Kcal.toFixed(1)} <span className="text-xs font-normal text-slate-400">kcal/d</span>
-                </div>
-                <div className="text-[11px] font-mono text-slate-400 mt-1">
-                  48h Prot: <strong className="text-sky-300">{rolling48Hr.sum48Prot.toFixed(1)}g</strong> ({rolling48Hr.avg48Prot}g/d)
-                </div>
-              </div>
+                    {/* Card 2: 48-Hour Float */}
+                    <div className="bg-slate-900 border border-indigo-500/30 rounded-xl p-3.5 flex flex-col justify-between">
+                      <div className="flex items-center justify-between text-[11px] text-indigo-300 uppercase font-semibold">
+                        <span>48-Hr Float</span>
+                        <span className="font-mono text-[10px]">D{rolling48Hr.prevIdx}+D{viewedDayIndex}</span>
+                      </div>
+                      <div className="text-xl sm:text-2xl font-bold font-mono text-indigo-200 mt-1">
+                        {rolling48Hr.avg48Kcal.toFixed(1)} <span className="text-xs font-normal text-slate-400">kcal/d</span>
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-400 mt-2 space-y-0.5">
+                        <div>48h Prot: <strong className="text-sky-300">{rolling48Hr.sum48Prot.toFixed(1)}g</strong> ({rolling48Hr.avg48Prot}g/d)</div>
+                        <div>Max Today (1600 avg): <strong className="text-indigo-300">{rolling48Hr.maxTodayFor1600Float.toFixed(0)}</strong></div>
+                      </div>
+                    </div>
 
-              {/* Net Deficit */}
-              <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex flex-col justify-between">
-                <div className="flex items-center justify-between text-[11px] text-slate-400 uppercase">
-                  <span>Net Deficit</span>
-                  <span className="font-mono text-emerald-400">{currentDayTdee} TDEE</span>
-                </div>
-                <div className="text-xl font-bold font-mono text-emerald-400 mt-0.5">
-                  {dailyTotals.netDeficitTdee.toFixed(1)} <span className="text-xs font-normal text-slate-400">kcal</span>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                  <select
-                    value={currentDayObj.tdeeBase || 2450}
-                    onChange={(e) => updateCurrentDay(b => ({ ...b, tdeeBase: Number(e.target.value) }))}
-                    className="bg-slate-950 border border-slate-800 rounded px-1.5 py-0.5 text-[10px] text-slate-300 flex-1 min-w-0 truncate"
-                  >
-                    {TDEE_MODES.map(m => <option key={m.id} value={m.kcal}>{m.label}</option>)}
-                  </select>
-                  <input
-                    type="number"
-                    step="25"
-                    placeholder="+Burn"
-                    value={currentDayObj.kineticBurnKcal || ''}
-                    onChange={(e) => updateCurrentDay(b => ({ ...b, kineticBurnKcal: Number(e.target.value || 0) }))}
-                    className="w-16 shrink-0 bg-slate-950 border border-slate-800 rounded px-1.5 py-0.5 text-[10px] font-mono text-emerald-300 focus:border-emerald-500 focus:outline-none"
-                    title="Optional extra road/walk calorie burn"
-                  />
-                </div>
-              </div>
+                    {/* Card 3: Net Deficit */}
+                    <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 flex flex-col justify-between">
+                      <div className="flex items-center justify-between text-[11px] text-slate-400 uppercase font-semibold">
+                        <span>Net Deficit</span>
+                        <span className="font-mono text-[10px] text-emerald-400">{currentDayTdee} TDEE</span>
+                      </div>
+                      <div className="text-xl sm:text-2xl font-bold font-mono text-emerald-400 mt-1">
+                        {dailyTotals.netDeficitTdee.toFixed(1)} <span className="text-xs font-normal text-slate-400">kcal</span>
+                      </div>
+                      <div className="flex items-center gap-1.5 mt-2">
+                        <select
+                          value={currentDayObj.tdeeBase || 2450}
+                          onChange={(e) => updateCurrentDay(b => ({ ...b, tdeeBase: Number(e.target.value) }))}
+                          className="bg-slate-950 border border-slate-800 rounded px-1.5 py-0.5 text-[10px] text-slate-300 flex-1 min-w-0 truncate"
+                        >
+                          {TDEE_MODES.map(m => <option key={m.id} value={m.kcal}>{m.label}</option>)}
+                        </select>
+                        <input
+                          type="number"
+                          step="25"
+                          placeholder="+Burn"
+                          value={currentDayObj.kineticBurnKcal || ''}
+                          onChange={(e) => updateCurrentDay(b => ({ ...b, kineticBurnKcal: Number(e.target.value || 0) }))}
+                          className="w-14 shrink-0 bg-slate-950 border border-slate-800 rounded px-1.5 py-0.5 text-[10px] font-mono text-emerald-300 focus:border-emerald-500 focus:outline-none"
+                          title="Optional extra road/walk calorie burn"
+                        />
+                      </div>
+                    </div>
 
-              {/* Protein Summary */}
-              <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5">
-                <div className="flex items-center justify-between text-[11px] text-slate-400 uppercase">
-                  <span>Protein (70g+)</span>
-                  <span className="font-mono text-sky-400">{dailyTotals.proteinPerKg} g/kg</span>
-                </div>
-                <div className="text-xl font-bold font-mono text-sky-300 mt-1">
-                  {dailyTotals.protein.toFixed(1)}g <span className="text-xs">({dailyTotals.proteinCompliance}%)</span>
-                </div>
-                <div className="text-[11px] font-mono text-slate-400 mt-1">
-                  C: <span className="text-emerald-300">{dailyTotals.carbs.toFixed(1)}g</span> | F: <span className="text-rose-300">{dailyTotals.fat.toFixed(1)}g</span>
-                </div>
-              </div>
-
-              {/* 7-Day Rolling Avg */}
-              <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 sm:p-3.5 flex flex-col justify-between">
-                <div className="flex items-center justify-between text-[10px] sm:text-[11px] text-slate-400 uppercase font-semibold">
-                  <span>7d Rolling Avg</span>
-                  <span className="font-mono text-[9px] text-slate-500">Life: {trailingMetrics.lifetimeDailyAvg.toFixed(0)}</span>
-                </div>
-                <div className="text-lg sm:text-xl font-bold font-mono text-violet-300 mt-0.5">
-                  {trailingMetrics.avgKcal.toFixed(1)} <span className="text-xs font-normal text-slate-400">kcal/d</span>
-                </div>
-                <div className="text-[10px] font-mono text-slate-400 mt-1 flex items-center justify-between gap-1 flex-wrap">
-                  <span>P <strong className="text-sky-300">{trailingMetrics.avgProtein.toFixed(1)}</strong></span>
-                  <span className="text-slate-600">·</span>
-                  <span>C <strong className="text-emerald-300">{trailingMetrics.avgCarbs.toFixed(1)}</strong></span>
-                  <span className="text-slate-600">·</span>
-                  <span>F <strong className="text-rose-300">{trailingMetrics.avgFat.toFixed(1)}</strong></span>
-                </div>
-              </div>
-
-              {/* Weight Card */}
-              <div className={`bg-slate-900 border rounded-xl p-3.5 flex flex-col justify-between ${calInfo.isWednesday ? 'border-amber-500/50' : 'border-emerald-500/30'}`}>
-                <div className="flex items-center justify-between text-[11px] text-emerald-300 uppercase font-semibold">
-                  <span>{calInfo.isWednesday ? '★ Wed Anchor Wt' : 'Scale Wt (Daily)'}</span>
-                  <button
-                    type="button"
-                    onClick={() => setShowTapeDrawer(!showTapeDrawer)}
-                    className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 hover:bg-slate-700 cursor-pointer"
-                  >
-                    {showTapeDrawer ? '▲ Tape' : '📐 +Tape'}
-                  </button>
-                </div>
-                <div className="flex items-center gap-1.5 mt-1">
-                  <input
-                    type="number"
-                    step="0.1"
-                    placeholder={String(weightTelemetry.activeRef)}
-                    value={currentBody.weightKg || ''}
-                    onChange={(e) => updateCurrentDay(b => ({ ...b, bodyMetrics: { ...(b.bodyMetrics || {}), weightKg: e.target.value } }))}
-                    className="w-20 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-sm font-mono font-bold text-white focus:border-emerald-500 focus:outline-none"
-                  />
-                  <span className="text-xs text-slate-400 font-mono">kg</span>
-                </div>
-                <div className="text-[10px] text-slate-400 mt-1 font-mono flex justify-between">
-                  <span>7d Avg: <strong className="text-emerald-300">{trailingMetrics.avgWeight7d ? `${trailingMetrics.avgWeight7d}kg` : '—'}</strong></span>
-                  {weightTelemetry.latestWed && (
-                    <span>Wed: {weightTelemetry.latestWed.weight}kg</span>
-                  )}
-                </div>
-              </div>
-            </section>
-
-            {/* 3. RUNWAY BARS */}
-            <section className="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 space-y-3">
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-                {/* Calorie Runway */}
-                <div className="bg-slate-950 border border-slate-800/80 rounded-lg p-2.5">
-                  <div className="flex justify-between font-mono text-[11px]">
-                    <span className="text-slate-400">CALORIE RUNWAY (1,600)</span>
-                    <span className={dailyTotals.remainingKcalRunway >= 0 ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
-                      {dailyTotals.remainingKcalRunway >= 0 ? `${dailyTotals.remainingKcalRunway.toFixed(1)} kcal left` : `${Math.abs(dailyTotals.remainingKcalRunway).toFixed(1)} kcal over`}
-                    </span>
+                    {/* Card 4: Scale Weight */}
+                    <div className={`bg-slate-900 border rounded-xl p-3.5 flex flex-col justify-between ${calInfo.isWednesday ? 'border-amber-500/50' : 'border-emerald-500/30'}`}>
+                      <div className="flex items-center justify-between text-[11px] text-emerald-300 uppercase font-semibold">
+                        <span>{calInfo.isWednesday ? '★ Wed Anchor' : 'Scale Weight'}</span>
+                        <button
+                          type="button"
+                          onClick={() => setShowTapeDrawer(!showTapeDrawer)}
+                          className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 hover:bg-slate-700 cursor-pointer"
+                        >
+                          {showTapeDrawer ? '▲ Tape' : '📐 +Tape'}
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1.5 mt-1">
+                        <input
+                          type="number"
+                          step="0.1"
+                          placeholder={String(weightTelemetry.activeRef)}
+                          value={currentBody.weightKg || ''}
+                          onChange={(e) => updateCurrentDay(b => ({ ...b, bodyMetrics: { ...(b.bodyMetrics || {}), weightKg: e.target.value } }))}
+                          className="w-24 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-base font-mono font-bold text-white focus:border-emerald-500 focus:outline-none"
+                        />
+                        <span className="text-xs text-slate-400 font-mono">kg</span>
+                      </div>
+                      <div className="text-[10px] text-slate-400 mt-2 font-mono flex justify-between">
+                        <span>7d: <strong className="text-emerald-300">{trailingMetrics.avgWeight7d ? `${trailingMetrics.avgWeight7d}kg` : '—'}</strong></span>
+                        {weightTelemetry.latestWed && <span>Wed: {weightTelemetry.latestWed.weight}kg</span>}
+                      </div>
+                    </div>
                   </div>
-                  <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-1.5">
-                    <div
-                      className={`h-full ${dailyTotals.kcal <= 1600 ? 'bg-emerald-500' : 'bg-amber-500'}`}
-                      style={{ width: `${Math.min(100, (dailyTotals.kcal / 1600) * 100)}%` }}
-                    />
-                  </div>
-                </div>
 
-                {/* Protein Floor */}
-                <div className="bg-slate-950 border border-slate-800/80 rounded-lg p-2.5">
-                  <div className="flex justify-between font-mono text-[11px]">
-                    <span className="text-slate-400">PROTEIN FLOOR (70g+)</span>
-                    <span className={dailyTotals.protein >= 70 ? 'text-sky-300 font-bold' : 'text-amber-300 font-bold'}>
-                      {dailyTotals.protein >= 70 ? `✓ Cleared (+${dailyTotals.proteinDelta.toFixed(1)}g)` : `${dailyTotals.remainingProteinToFloor.toFixed(1)}g to go`}
-                    </span>
-                  </div>
-                  <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-1.5">
-                    <div
-                      className="h-full bg-sky-400"
-                      style={{ width: `${Math.min(100, (dailyTotals.protein / 70) * 100)}%` }}
-                    />
-                  </div>
-                </div>
+                  {/* ROW 2: EQUAL-WEIGHT MACRO RUNWAYS + 7-DAY ROLLING PACE */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    {/* Macro 1: Protein */}
+                    <div className="bg-slate-900 border border-sky-500/25 rounded-xl p-3.5 flex flex-col justify-between">
+                      <div className="flex items-center justify-between text-[11px] text-sky-300 uppercase font-semibold">
+                        <span>Protein (70g+)</span>
+                        <span className="font-mono text-[10px]">{dailyTotals.proteinPerKg} g/kg</span>
+                      </div>
+                      <div className="text-xl sm:text-2xl font-bold font-mono text-sky-300 mt-1">
+                        {dailyTotals.protein.toFixed(1)}g <span className="text-xs font-normal text-slate-400">({dailyTotals.proteinCompliance}%)</span>
+                      </div>
+                      <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-2">
+                        <div className="h-full bg-sky-400" style={{ width: `${Math.min(100, (dailyTotals.protein / 70) * 100)}%` }} />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] font-mono mt-1.5">
+                        <span className={dailyTotals.protein >= 70 ? 'text-emerald-400 font-bold' : 'text-amber-300'}>
+                          {dailyTotals.protein >= 70 ? `✓ +${dailyTotals.proteinDelta.toFixed(1)}g` : `${dailyTotals.remainingProteinToFloor.toFixed(1)}g left`}
+                        </span>
+                        <span className="text-slate-400">7d: <strong className="text-sky-200">{trailingMetrics.avgProtein.toFixed(1)}g</strong></span>
+                      </div>
+                    </div>
 
-                {/* Carb Band */}
-                <div className="bg-slate-950 border border-slate-800/80 rounded-lg p-2.5">
-                  <div className="flex justify-between font-mono text-[11px]">
-                    <span className="text-slate-400">CARB BAND (160–190g | &lt;200g)</span>
-                    <span className={
-                      dailyTotals.carbs <= 190 ? 'text-emerald-300 font-bold' : dailyTotals.carbs <= 200 ? 'text-amber-300 font-bold' : 'text-rose-400 font-bold'
-                    }>
-                      {dailyTotals.carbs.toFixed(1)}g ({dailyTotals.remainingCarbsTo200 >= 0 ? `${dailyTotals.remainingCarbsTo200.toFixed(1)}g to 200` : `+${Math.abs(dailyTotals.remainingCarbsTo200).toFixed(1)}g >200`})
-                    </span>
-                  </div>
-                  <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-1.5">
-                    <div
-                      className={`h-full ${dailyTotals.carbs <= 190 ? 'bg-emerald-400' : dailyTotals.carbs <= 200 ? 'bg-amber-400' : 'bg-rose-500'}`}
-                      style={{ width: `${Math.min(100, (dailyTotals.carbs / 200) * 100)}%` }}
-                    />
-                  </div>
-                </div>
+                    {/* Macro 2: Carbs */}
+                    <div className="bg-slate-900 border border-emerald-500/25 rounded-xl p-3.5 flex flex-col justify-between">
+                      <div className="flex items-center justify-between text-[11px] text-emerald-300 uppercase font-semibold">
+                        <span>Carbs (160–190g)</span>
+                        <span className="font-mono text-[10px]">&lt;200g cap</span>
+                      </div>
+                      <div className="text-xl sm:text-2xl font-bold font-mono text-emerald-300 mt-1">
+                        {dailyTotals.carbs.toFixed(1)}g
+                      </div>
+                      <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-2">
+                        <div
+                          className={`h-full ${dailyTotals.carbs <= 190 ? 'bg-emerald-400' : dailyTotals.carbs <= 200 ? 'bg-amber-400' : 'bg-rose-500'}`}
+                          style={{ width: `${Math.min(100, (dailyTotals.carbs / 200) * 100)}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] font-mono mt-1.5">
+                        <span className={dailyTotals.carbs <= 190 ? 'text-emerald-400' : dailyTotals.carbs <= 200 ? 'text-amber-300' : 'text-rose-400 font-bold'}>
+                          {dailyTotals.remainingCarbsTo200 >= 0 ? `${dailyTotals.remainingCarbsTo200.toFixed(0)}g to 200` : `+${Math.abs(dailyTotals.remainingCarbsTo200).toFixed(0)}g >200`}
+                        </span>
+                        <span className="text-slate-400">7d: <strong className="text-emerald-200">{trailingMetrics.avgCarbs.toFixed(1)}g</strong></span>
+                      </div>
+                    </div>
 
-                {/* Fat Band */}
-                <div className="bg-slate-950 border border-slate-800/80 rounded-lg p-2.5">
-                  <div className="flex justify-between font-mono text-[11px]">
-                    <span className="text-slate-400">FAT (&lt;40g Win | 40–55g Func)</span>
-                    <span className={
-                      dailyTotals.fat < 40 ? 'text-emerald-400 font-bold' : dailyTotals.fat <= 55 ? 'text-sky-300 font-bold' : 'text-rose-400 font-bold'
-                    }>
-                      {dailyTotals.fat < 40
-                        ? `${dailyTotals.fat.toFixed(1)}g (★ Lean Win)`
-                        : dailyTotals.fat <= 55
-                        ? `${dailyTotals.fat.toFixed(1)}g (Functional)`
-                        : `${dailyTotals.fat.toFixed(1)}g (+${(dailyTotals.fat - 55).toFixed(1)}g)`}
-                    </span>
-                  </div>
-                  <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-1.5">
-                    <div
-                      className={`h-full ${dailyTotals.fat < 40 ? 'bg-emerald-400' : dailyTotals.fat <= 55 ? 'bg-sky-400' : 'bg-rose-500'}`}
-                      style={{ width: `${Math.min(100, (dailyTotals.fat / 55) * 100)}%` }}
-                    />
-                  </div>
-                </div>
-              </div>
+                    {/* Macro 3: Fat */}
+                    <div className="bg-slate-900 border border-rose-500/25 rounded-xl p-3.5 flex flex-col justify-between">
+                      <div className="flex items-center justify-between text-[11px] text-rose-300 uppercase font-semibold">
+                        <span>Fat (&lt;40 / 55g)</span>
+                        <span className="font-mono text-[10px]">Func Band</span>
+                      </div>
+                      <div className="text-xl sm:text-2xl font-bold font-mono text-rose-300 mt-1">
+                        {dailyTotals.fat.toFixed(1)}g
+                      </div>
+                      <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-2">
+                        <div
+                          className={`h-full ${dailyTotals.fat < 40 ? 'bg-emerald-400' : dailyTotals.fat <= 55 ? 'bg-sky-400' : 'bg-rose-500'}`}
+                          style={{ width: `${Math.min(100, (dailyTotals.fat / 55) * 100)}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] font-mono mt-1.5">
+                        <span className={dailyTotals.fat < 40 ? 'text-emerald-400 font-bold' : dailyTotals.fat <= 55 ? 'text-sky-300' : 'text-rose-400 font-bold'}>
+                          {dailyTotals.fat < 40 ? '★ Lean Win' : dailyTotals.fat <= 55 ? 'Functional' : `+${(dailyTotals.fat - 55).toFixed(1)}g over`}
+                        </span>
+                        <span className="text-slate-400">7d: <strong className="text-rose-200">{trailingMetrics.avgFat.toFixed(1)}g</strong></span>
+                      </div>
+                    </div>
 
+                    {/* Card 4: 7-Day & Lifetime Pace */}
+                    <div className="bg-slate-900 border border-violet-500/25 rounded-xl p-3.5 flex flex-col justify-between">
+                      <div className="flex items-center justify-between text-[11px] text-violet-300 uppercase font-semibold">
+                        <span>7d Rolling Pace</span>
+                        <span className="font-mono text-[10px]">Life: {trailingMetrics.lifetimeDailyAvg.toFixed(0)}</span>
+                      </div>
+                      <div className="text-xl sm:text-2xl font-bold font-mono text-violet-200 mt-1">
+                        {trailingMetrics.avgKcal.toFixed(1)} <span className="text-xs font-normal text-slate-400">kcal/d</span>
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-400 mt-2 space-y-0.5">
+                        <div>7d Deficit: <strong className="text-emerald-300">{trailingMetrics.avgWeeklyDeficit.toFixed(0)} kcal/d</strong></div>
+                        <div>Prot Compliance: <strong className="text-sky-300">{trailingMetrics.weeklyProteinCompliance}%</strong></div>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                {/* COLLAPSIBLE MEDS & SUPPLEMENTS DRAWER (Front-Page 1-Tap Logging) */}
+                {dayVisibleMedRegimens.length > 0 && (
+                  <section className="bg-slate-900 border border-violet-500/30 rounded-xl px-4 py-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowMedsDrawer(!showMedsDrawer)}
+                        className="flex-1 text-left text-xs font-semibold text-violet-300 flex items-center gap-2 cursor-pointer"
+                      >
+                        <span>{showMedsDrawer ? '▼' : '▶'}</span>
+                        <span>💊 Meds &amp; Supplements — Day {viewedDayIndex} ({medSummaryStats.totalTaken}/{medSummaryStats.totalDue} Doses Taken)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('meds')}
+                        className="text-[10px] font-mono px-2 py-0.5 rounded bg-violet-500/15 text-violet-200 border border-violet-500/30 hover:bg-violet-500/25 cursor-pointer shrink-0"
+                      >
+                        + Manage Regimens
+                      </button>
+                    </div>
+
+                    {showMedsDrawer && (
+                      <div className="mt-2.5 pt-2.5 border-t border-slate-800 flex flex-wrap gap-2">
+                        {dayVisibleMedRegimens.map(reg => {
+                          const target = Number(reg.dosesPerDay || 1);
+                          const taken = getRegimenDoseCountOnDay(reg, currentDayObj);
+                          const isDone = reg.frequency !== 'prn' ? taken >= target : taken > 0;
+                          const isPartial = !isDone && taken > 0;
+                          const cumDoses = reg.totalCourseDoses ? getRegimenCumulativeDoses(reg) : null;
+                          return (
+                            <button
+                              key={reg.id}
+                              type="button"
+                              onClick={() => handleTapMedDose(reg)}
+                              className={`px-3 py-1.5 rounded-lg border text-xs font-mono flex items-center gap-2 cursor-pointer transition ${
+                                isDone
+                                  ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-200 font-bold'
+                                  : isPartial
+                                  ? 'bg-amber-500/20 border-amber-500/50 text-amber-200 font-bold'
+                                  : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-violet-400'
+                              }`}
+                            >
+                              <span>{isDone ? '✓' : isPartial ? '◐' : '○'}</span>
+                              <span className="font-sans">{reg.name}</span>
+                              <span className="text-[10px] opacity-80">
+                                {target > 1 || reg.frequency === 'prn' ? `(${taken}/${reg.frequency === 'prn' ? 'PRN' : target})` : `(${reg.doseUnit})`}
+                              </span>
+                              {cumDoses !== null && (
+                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-900/80 text-slate-400">
+                                  {cumDoses}/{reg.totalCourseDoses}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+                )}
+
+            <section className="space-y-3">
       {/* Dynamic Modular Staple Engine with Searchable In-Pill Popovers, Macro Guardrails & Live Portion Tweaks */}
               {dailyTotals.remainingKcalRunway > 0 && (() => {
                 const remK = dailyTotals.remainingKcalRunway;
@@ -2456,7 +2887,7 @@ ${trailingRows}
                   roti: masterDb.filter(d => d.stapleTag === 'roti'),
                   sabzi: masterDb.filter(d => d.stapleTag === 'sabzi'),
                   dal: masterDb.filter(d => d.stapleTag === 'dal'),
-                  breakfast: masterDb.filter(d => d.stapleTag === 'breakfast'),
+                  breakfast: masterDb.filter(d => d.stapleTag === 'breakfast' || (d.stapleTag === 'roti' && (d.name || '').toLowerCase().includes('paratha'))),
                   paneer: masterDb.filter(d => d.stapleTag === 'paneer'),
                   dahi: masterDb.filter(d => d.stapleTag === 'dahi'),
                   milk: masterDb.filter(d => d.stapleTag === 'milk'),
@@ -2660,37 +3091,31 @@ ${trailingRows}
                       items.push({ food: dbRoti, qty: 1, isUnits: true });
                       kLeft -= getItemMacros(dbRoti, 1, true).kcal;
                     }
-                    if (pantryStock.dahi && kLeft >= 55) {
-                      items.push({ food: dbDahi, qty: 100, isUnits: false });
-                    }
                     pushCard('paneer', `Paneer Plate (${dbPaneer.name})`, 'Dairy protein block calibrated to fat & calorie guardrails', items);
                   }
                 }
 
-                // 7. Standalone Bread + Butter / Cheese / Paneer Toast (Works WITHOUT Milk!)
-                if (pantryStock.bread && (pantryStock.butter || pantryStock.cheese || pantryStock.paneer)) {
-                  let items = [];
-                  let kLeft = remK;
+                // 7. Separate Simultaneous Bread Toast Cards (Paneer, Cheese & Butter never overwrite each other!)
+                if (pantryStock.bread) {
                   const slices = remC190 < 25 ? 1 : 2;
-                  items.push({ food: dbBread, qty: slices, isUnits: true });
-                  kLeft -= getItemMacros(dbBread, slices, true).kcal;
-
-                  let toastLabel = 'Toast';
-                  if (pantryStock.cheese && kLeft >= 55) {
-                    items.push({ food: dbCheese, qty: 1, isUnits: true });
-                    kLeft -= getItemMacros(dbCheese, 1, true).kcal;
-                    toastLabel = 'Grilled Cheese Toast';
+                  if (pantryStock.paneer && remK >= 180) {
+                    pushCard('toast_paneer', 'Paneer Sandwich Toast', 'High-protein bread + paneer pairing — adjust slices or paneer grams inline', [
+                      { food: dbBread, qty: slices, isUnits: true },
+                      { food: dbPaneer, qty: 50, isUnits: false }
+                    ]);
                   }
-                  if (pantryStock.butter && kLeft >= 50) {
-                    items.push({ food: dbButter, qty: 8, isUnits: false });
-                    kLeft -= getItemMacros(dbButter, 8).kcal;
-                    toastLabel = pantryStock.cheese ? 'Buttered Cheese Toast' : 'Buttered Bread Toast';
+                  if (pantryStock.cheese && remK >= 150) {
+                    pushCard('toast_cheese', 'Grilled Cheese Toast', 'Classic cheese toast — adjust slices or cheese count inline', [
+                      { food: dbBread, qty: slices, isUnits: true },
+                      { food: dbCheese, qty: 1, isUnits: true }
+                    ]);
                   }
-                  if (!pantryStock.cheese && !pantryStock.butter && pantryStock.paneer && kLeft >= 90) {
-                    items.push({ food: dbPaneer, qty: 50, isUnits: false });
-                    toastLabel = 'Paneer Sandwich Toast';
+                  if (pantryStock.butter && remK >= 150) {
+                    pushCard('toast_butter', 'Buttered Bread Toast', 'Simple toasted bread with butter — adjust grams inline', [
+                      { food: dbBread, qty: slices, isUnits: true },
+                      { food: dbButter, qty: 8, isUnits: false }
+                    ]);
                   }
-                  pushCard('toast', toastLabel, 'Standalone bread pairing — edit slices or spread grams inline', items);
                 }
 
                 // 8. Chai / Milk + Bread Pairing
@@ -3080,16 +3505,14 @@ ${trailingRows}
                         Target Logging Window ({activeMealWindows.length} Active)
                       </span>
                       <div className="flex items-center gap-1.5">
-                        {activeMealWindows.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={handleCleanAndRenumberWindows}
-                            className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 cursor-pointer"
-                            title="Remove empty unused windows and renumber sequentially (Meal 1, Meal 2...)"
-                          >
-                            ✨ Clean &amp; Renumber
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={handleCloneYesterdayMeal}
+                          className="text-[10px] font-mono px-2 py-0.5 rounded bg-violet-500/15 text-violet-200 border border-violet-500/30 hover:bg-violet-500/25 cursor-pointer"
+                          title={`Clone a meal window from Day ${viewedDayIndex - 1}`}
+                        >
+                          📋 Clone D{viewedDayIndex - 1}
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -3183,193 +3606,648 @@ ${trailingRows}
                       </div>
                     </div>
                   </div>
-                  {/* Curated Presets (Collapsible) */}
+                  {/* Curated Presets (Collapsible & Searchable) */}
                   <div className="bg-slate-900 border border-amber-500/30 rounded-xl p-3.5 space-y-2.5">
                     <button
                       type="button"
                       onClick={() => setShowPresets(!showPresets)}
-                      className="w-full flex items-center justify-between text-xs font-bold uppercase tracking-wider text-amber-300 hover:text-amber-200 cursor-pointer"
+                      className="w-full flex items-center justify-between gap-2 text-xs font-bold uppercase tracking-wider text-amber-300 hover:text-amber-200 cursor-pointer"
                     >
-                      <span className="flex items-center gap-2">
+                      <span className="flex items-center gap-2 truncate">
                         <span>{showPresets ? '▼' : '▶'}</span>
-                        <span>★ 1-Click Curated Meal Presets ({mealPresets.length})</span>
+                        <span>★ 1-Click Curated Presets ({mealPresets.length})</span>
                       </span>
-                     <span className="text-[10px] font-mono text-slate-400">Target: {activeMealWindows.find(w => w.id === selectedMealWindow)?.label || selectedMealWindow}</span>
+                      <span className="text-[10px] font-mono text-slate-400 truncate max-w-[140px]">→ {activeTargetWindowLabel}</span>
                     </button>
 
                     {showPresets && (
-                      <div className="pt-2 border-t border-slate-800 space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                        {mealPresets.map((preset) => {
-                          const sumKcal = preset.items.reduce((s, i) => s + Number(i.kcal || 0), 0);
-                          const sumP = preset.items.reduce((s, i) => s + Number(i.protein || 0), 0);
-                          return (
-                            <div key={preset.id} className="flex items-center justify-between gap-2 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs">
-                              <div className="truncate">
-                                <div className="font-semibold text-amber-200 truncate">{preset.name}</div>
-                                <div className="text-[10px] font-mono text-slate-400">
-                                  {preset.items.length} items • {sumKcal.toFixed(1)} kcal • {sumP.toFixed(1)}g P
+                      <div className="pt-2 border-t border-slate-800 space-y-2">
+                        <input
+                          type="text"
+                          value={presetSearch}
+                          onChange={(e) => setPresetSearch(e.target.value)}
+                          placeholder="Search presets by name or ingredient..."
+                          className="w-full bg-slate-950 border border-slate-700 focus:border-amber-400 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none"
+                        />
+                        <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+                          {mealPresets.filter(p => {
+                            const q = presetSearch.trim().toLowerCase();
+                            if (!q) return true;
+                            return (p.name || '').toLowerCase().includes(q) ||
+                              (p.items || []).some(it => (it.name || '').toLowerCase().includes(q));
+                          }).map((preset) => {
+                            const sumKcal = preset.items.reduce((s, i) => s + Number(i.kcal || 0), 0);
+                            const sumP = preset.items.reduce((s, i) => s + Number(i.protein || 0), 0);
+                            return (
+                              <div key={preset.id} className="flex items-center justify-between gap-2 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs">
+                                <div className="truncate">
+                                  <div className="font-semibold text-amber-200 truncate">{preset.name}</div>
+                                  <div className="text-[10px] font-mono text-slate-400">
+                                    {preset.items.length} items • {sumKcal.toFixed(1)} kcal • {sumP.toFixed(1)}g P
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      handleUnpackPresetToWindow(preset);
+                                      triggerQuickToast(`✓ Unpacked "${preset.name}"`);
+                                    }}
+                                    className="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-semibold text-[11px] cursor-pointer"
+                                  >
+                                    + Unpack
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (confirm('Delete this preset?')) setMealPresets(p => p.filter(x => x.id !== preset.id));
+                                    }}
+                                    className="text-slate-500 hover:text-rose-400 px-1 cursor-pointer"
+                                  >
+                                    ✕
+                                  </button>
                                 </div>
                               </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => handleUnpackPresetToWindow(preset)}
-                                  className="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-semibold text-[11px] cursor-pointer"
-                                >
-                                  + Unpack
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (confirm('Delete this preset?')) setMealPresets(p => p.filter(x => x.id !== preset.id));
-                                  }}
-                                  className="text-slate-500 hover:text-rose-400 px-1 cursor-pointer"
-                                >
-                                  ✕
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
+                            );
+                          })}
+                        </div>
                       </div>
                     )}
                   </div>
 
-                  {/* SF-400 Scale Logger (Collapsible) */}
+                  {/* SF-400 / Everyday Food Logger (Collapsible + Exclusive Search/Portion View) */}
                   <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
                     <button
                       type="button"
                       onClick={() => setShowScaleLogger(!showScaleLogger)}
-                      className="w-full flex items-center justify-between text-xs font-bold uppercase tracking-wider text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                      className="w-full flex items-center justify-between gap-2 text-xs font-bold uppercase tracking-wider text-emerald-400 hover:text-emerald-300 cursor-pointer"
                     >
-                      <span className="flex items-center gap-2">
+                      <span className="flex items-center gap-2 truncate">
                         <span>{showScaleLogger ? '▼' : '▶'}</span>
-                        <span>SF-400 Scale Logger ({masterDb.length} Rows)</span>
+                        <span>{loggingMode === 'casual' ? '🥣 Everyday Food Logger' : '⚖ SF-400 Scale Logger'} ({masterDb.length})</span>
                       </span>
-                      <span className="text-[10px] font-mono text-slate-400">Target: {selectedMealWindow}</span>
+                      <span className="text-[10px] font-mono text-slate-400 truncate max-w-[140px]">→ {activeTargetWindowLabel}</span>
                     </button>
+
+                    {quickToast && (
+                      <div className="bg-emerald-950/70 border border-emerald-500/50 rounded-lg px-2.5 py-1.5 flex items-center justify-between text-[11px] font-mono text-emerald-200">
+                        <span className="truncate">{quickToast.msg}</span>
+                        {quickToast.undoItemId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateCurrentDay(b => ({ ...b, items: (b.items || []).filter(x => x.id !== quickToast.undoItemId) }));
+                              setQuickToast(null);
+                            }}
+                            className="ml-2 px-2 py-0.5 rounded bg-rose-500/20 text-rose-200 border border-rose-500/40 hover:bg-rose-500/30 cursor-pointer shrink-0"
+                          >
+                            Undo
+                          </button>
+                        )}
+                      </div>
+                    )}
 
                     {showScaleLogger && (
                       <div className="space-y-3 pt-2 border-t border-slate-800/80">
+                        {/* VIEW A: SEARCH & QUICK-PICK (Hidden when an item is selected!) */}
+                        {!selectedDbItem ? (
+                          <div className="space-y-2.5">
+                            {/* Recent & Frequent 1-Tap Quick-Strip */}
+                            {recentFrequentItems.length > 0 && (
+                              <div className="space-y-1">
+                                <div className="text-[10px] font-mono uppercase text-slate-400">⚡ Frequent 1-Tap Repeat</div>
+                                <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+                                  {recentFrequentItems.map((rec, rIdx) => (
+                                    <button
+                                      key={rIdx}
+                                      type="button"
+                                      onClick={() => handleQuickLogRecent(rec)}
+                                      className="px-2 py-1 rounded-md bg-slate-950 hover:bg-emerald-500/15 border border-slate-700 hover:border-emerald-500/50 text-[10px] font-mono text-slate-200 whitespace-nowrap cursor-pointer shrink-0 transition"
+                                      title={`1-Tap log ${rec.name} (${rec.refUnit})`}
+                                    >
+                                      + {rec.name.replace(/\s*\(.*$/, '').trim().slice(0, 20)} <span className="text-emerald-400">({rec.isUnit ? `${rec.lastUnits}pc` : `${rec.lastMassG}g`})</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
 
-                    <div className="flex gap-1.5 overflow-x-auto pb-1">
-                      {categories.map(cat => (
-                        <button
-                          key={cat}
-                          type="button"
-                          onClick={() => setCategoryFilter(cat)}
-                          className={`px-2.5 py-1 rounded-md text-[11px] whitespace-nowrap cursor-pointer ${
-                            categoryFilter === cat ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold' : 'bg-slate-950 text-slate-400 border border-slate-800'
-                          }`}
-                        >
-                          {cat}
-                        </button>
-                      ))}
-                    </div>
+                            {/* 1-Tap Chai / Coffee Builder + Multi-Select Bar */}
+                            <div className="flex items-center justify-between gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setShowChaiBuilder(!showChaiBuilder)}
+                                className={`px-2.5 py-1 rounded-md text-[11px] font-mono border cursor-pointer ${
+                                  showChaiBuilder
+                                    ? 'bg-amber-500/25 text-amber-200 border-amber-400 font-bold'
+                                    : 'bg-slate-950 text-amber-300 border-slate-700 hover:border-amber-500/50'
+                                }`}
+                              >
+                                ☕ 1-Tap Chai / Coffee
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => { setMultiSelectMode(!multiSelectMode); setMultiQueue([]); }}
+                                className={`px-2.5 py-1 rounded-md text-[11px] font-mono border cursor-pointer ${
+                                  multiSelectMode
+                                    ? 'bg-sky-500/25 text-sky-200 border-sky-400 font-bold'
+                                    : 'bg-slate-950 text-slate-300 border-slate-700 hover:border-sky-500/50'
+                                }`}
+                              >
+                                {multiSelectMode ? `☑ Multi-Select (${multiQueue.length})` : '☐ Multi-Select'}
+                              </button>
+                            </div>
 
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search Row ID or food name..."
-                      className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white"
-                    />
+                            {/* Collapsible 1-Tap Chai / Coffee Builder */}
+                            {showChaiBuilder && (() => {
+                              const milkOptions = masterDb.filter(d => d.stapleTag === 'milk');
+                              return (
+                                <div className="bg-slate-950 border border-amber-500/40 rounded-lg p-2.5 space-y-2 text-xs">
+                                  <div className="flex items-center justify-between">
+                                    <div className="flex gap-1">
+                                      {['Chai', 'Coffee'].map(d => (
+                                        <button
+                                          key={d}
+                                          type="button"
+                                          onClick={() => setChaiConfig(c => ({ ...c, drink: d }))}
+                                          className={`px-2 py-0.5 rounded font-mono text-[11px] border cursor-pointer ${
+                                            chaiConfig.drink === d ? 'bg-amber-500/25 text-amber-200 border-amber-400 font-bold' : 'bg-slate-900 text-slate-400 border-slate-700'
+                                          }`}
+                                        >
+                                          {d}
+                                        </button>
+                                      ))}
+                                    </div>
+                                    <button type="button" onClick={() => setShowChaiBuilder(false)} className="text-slate-500 hover:text-white cursor-pointer">✕</button>
+                                  </div>
+                                  <select
+                                    value={chaiConfig.milkId || activeVariants.milk || (milkOptions[0]?.id || '')}
+                                    onChange={(e) => setChaiConfig(c => ({ ...c, milkId: e.target.value }))}
+                                    className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] text-white"
+                                  >
+                                    {milkOptions.map(m => <option key={m.id} value={m.id}>{m.name} ({m.kcal} kcal/100ml)</option>)}
+                                  </select>
+                                  {/* Milk : Water Ratio Selector */}
+                                  <div>
+                                    <div className="text-[10px] font-mono text-slate-400 mb-1">
+                                      Milk : Water Ratio → <strong className="text-sky-300">{Math.round((parseFloat(chaiConfig.volumeMl) || 150) * Number(chaiConfig.milkRatio ?? 0.6))}ml Milk</strong>
+                                    </div>
+                                    <div className="flex flex-wrap gap-1">
+                                      {[
+                                        { l: '50:50', v: 0.5 },
+                                        { l: '60:40', v: 0.6 },
+                                        { l: '75:25', v: 0.75 },
+                                        { l: '100% Milk', v: 1.0 }
+                                      ].map(r => (
+                                        <button
+                                          key={r.l}
+                                          type="button"
+                                          onClick={() => setChaiConfig(c => ({ ...c, milkRatio: r.v }))}
+                                          className={`px-2 py-0.5 rounded text-[10px] font-mono border cursor-pointer ${
+                                            Number(chaiConfig.milkRatio ?? 0.6) === r.v
+                                              ? 'bg-sky-500/25 text-sky-200 border-sky-400 font-bold'
+                                              : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-white'
+                                          }`}
+                                        >
+                                          {r.l}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
 
-                    <div className="max-h-48 overflow-y-auto border border-slate-800 rounded-lg divide-y divide-slate-800/60 bg-slate-950">
-                      {filteredDb.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => handleSelectDbItem(item)}
-                          className={`w-full text-left px-3 py-2 text-xs flex justify-between items-center cursor-pointer ${
-                            selectedDbItem?.id === item.id ? 'bg-emerald-500/15 text-emerald-200' : 'text-slate-300 hover:bg-slate-900'
-                          }`}
-                        >
-                          <div className="truncate pr-2">
-                            <strong className="font-mono text-emerald-400">[{item.rowId}]</strong> {item.name}
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <div>
+                                      <div className="text-[10px] font-mono text-slate-400 mb-1">Cup Volume (ml)</div>
+                                      <div className="flex flex-wrap items-center gap-1">
+                                        {[90, 150, 220].map(v => (
+                                          <button
+                                            key={v}
+                                            type="button"
+                                            onClick={() => setChaiConfig(c => ({ ...c, volumeMl: v }))}
+                                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono border cursor-pointer ${
+                                              Number(chaiConfig.volumeMl) === v ? 'bg-sky-500/25 text-sky-200 border-sky-400 font-bold' : 'bg-slate-900 text-slate-400 border-slate-700'
+                                            }`}
+                                          >
+                                            {v}
+                                          </button>
+                                        ))}
+                                        <input
+                                          type="number"
+                                          value={chaiConfig.volumeMl}
+                                          onChange={(e) => setChaiConfig(c => ({ ...c, volumeMl: e.target.value }))}
+                                          className="w-12 bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-[10px] font-mono text-white text-center"
+                                        />
+                                      </div>
+                                    </div>
+                                    <div>
+                                      <div className="text-[10px] font-mono text-slate-400 mb-1">Sugar (g)</div>
+                                      <div className="flex flex-wrap items-center gap-1">
+                                        {[{ l: '0g', v: 0 }, { l: '6g', v: 6 }, { l: '10g', v: 10 }].map(s => (
+                                          <button
+                                            key={s.v}
+                                            type="button"
+                                            onClick={() => setChaiConfig(c => ({ ...c, sugarG: s.v }))}
+                                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono border cursor-pointer ${
+                                              Number(chaiConfig.sugarG) === s.v ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400 font-bold' : 'bg-slate-900 text-slate-400 border-slate-700'
+                                            }`}
+                                          >
+                                            {s.l}
+                                          </button>
+                                        ))}
+                                        <input
+                                          type="number"
+                                          step="0.5"
+                                          value={chaiConfig.sugarG}
+                                          onChange={(e) => setChaiConfig(c => ({ ...c, sugarG: e.target.value }))}
+                                          className="w-10 bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-[10px] font-mono text-white text-center"
+                                        />
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={handleLogChaiBuilder}
+                                    className="w-full py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-bold text-[11px] cursor-pointer"
+                                  >
+                                    ☕ Log {chaiConfig.drink} ({Math.round((parseFloat(chaiConfig.volumeMl) || 150) * Number(chaiConfig.milkRatio ?? 0.6))}ml Milk + {chaiConfig.sugarG}g Sugar)
+                                  </button>
+                                </div>
+                              );
+                            })()}
+
+                            {/* Category Filter Chips */}
+                            <div className="flex gap-1.5 overflow-x-auto pb-1">
+                              {categories.map(cat => (
+                                <button
+                                  key={cat}
+                                  type="button"
+                                  onClick={() => setCategoryFilter(cat)}
+                                  className={`px-2.5 py-1 rounded-md text-[11px] whitespace-nowrap cursor-pointer ${
+                                    categoryFilter === cat ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold' : 'bg-slate-950 text-slate-400 border border-slate-800'
+                                  }`}
+                                >
+                                  {cat}
+                                </button>
+                              ))}
+                            </div>
+
+                            {/* Search Bar */}
+                            <input
+                              type="text"
+                              value={searchQuery}
+                              onChange={(e) => setSearchQuery(e.target.value)}
+                              placeholder="Search Row ID or food name..."
+                              className="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded-lg px-3 py-2 text-xs text-white focus:outline-none"
+                            />
+
+                            {/* Filtered Results List with Inline +Log or Multi-Select Checkbox */}
+                            <div className="max-h-56 overflow-y-auto border border-slate-800 rounded-lg divide-y divide-slate-800/60 bg-slate-950">
+                              {filteredDb.map((item) => {
+                                const inQueue = multiQueue.some(x => x.dbItem.id === item.id);
+                                return (
+                                  <div
+                                    key={item.id}
+                                    onClick={() => multiSelectMode ? handleToggleMultiQueueItem(item) : handleSelectDbItem(item)}
+                                    className={`w-full text-left px-2.5 py-2 text-xs flex justify-between items-center gap-2 cursor-pointer transition ${
+                                      inQueue ? 'bg-sky-500/20 text-sky-100' : 'text-slate-300 hover:bg-slate-900'
+                                    }`}
+                                  >
+                                    <div className="truncate pr-1 flex items-center gap-1.5">
+                                      {multiSelectMode && <span className="font-mono text-sky-300">{inQueue ? '☑' : '☐'}</span>}
+                                      <strong className="font-mono text-emerald-400">[{item.rowId}]</strong>
+                                      <span className="truncate">{item.name}</span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      <span className="font-mono text-[10px] text-amber-300/90">
+                                        {item.kcal} / {item.mode === 'unit' ? '1u' : item.baseUnit}
+                                      </span>
+                                      {!multiSelectMode && (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => handleInlineRowQuickLog(item, e)}
+                                          className="px-1.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300 border border-emerald-500/40 font-mono text-[10px] font-bold cursor-pointer"
+                                          title="1-Tap Quick Log"
+                                        >
+                                          + Log
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+
+                            {/* Multi-Select Batch Plate Queue */}
+                            {multiSelectMode && multiQueue.length > 0 && (
+                              <div className="bg-slate-950 border border-sky-500/40 rounded-lg p-2.5 space-y-2">
+                                <div className="text-[10px] font-mono uppercase text-sky-300 font-bold">
+                                  Batch Plate Queue ({multiQueue.length} items)
+                                </div>
+                                <div className="space-y-2 max-h-52 overflow-y-auto pr-0.5">
+                                  {multiQueue.map((entry, idx) => {
+                                    const qPresets = getHouseholdPresetsForItem(entry.dbItem, householdSizes);
+                                    return (
+                                      <div key={entry.dbItem.id} className="bg-slate-900/80 border border-slate-800 rounded p-2 space-y-1.5 text-xs">
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="truncate font-medium text-slate-200">{entry.dbItem.name}</span>
+                                          <div className="flex items-center gap-1 shrink-0">
+                                            <input
+                                              type="number"
+                                              step={entry.isUnit ? '0.5' : '5'}
+                                              value={entry.qty}
+                                              onChange={(e) => {
+                                                const val = e.target.value;
+                                                setMultiQueue(prev => prev.map((x, i) => i === idx ? { ...x, qty: val } : x));
+                                              }}
+                                              className="w-16 bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-center font-mono text-emerald-300 text-xs"
+                                            />
+                                            <span className="text-[10px] font-mono text-slate-400">{entry.isUnit ? 'pc' : (entry.dbItem.mode === '100ml' ? 'ml' : 'g')}</span>
+                                            <button
+                                              type="button"
+                                              onClick={() => handleToggleMultiQueueItem(entry.dbItem)}
+                                              className="text-slate-500 hover:text-rose-400 px-1 cursor-pointer"
+                                            >
+                                              ✕
+                                            </button>
+                                          </div>
+                                        </div>
+                                        {qPresets.length > 0 && (
+                                          <div className="flex flex-wrap gap-1">
+                                            {qPresets.map(p => (
+                                              <button
+                                                key={p.id}
+                                                type="button"
+                                                onClick={() => setMultiQueue(prev => prev.map((x, i) => i === idx ? { ...x, qty: p.qty } : x))}
+                                                className={`px-1.5 py-0.5 rounded text-[10px] font-mono border cursor-pointer ${
+                                                  Number(entry.qty) === Number(p.qty)
+                                                    ? 'bg-sky-500/25 text-sky-200 border-sky-400 font-bold'
+                                                    : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
+                                                }`}
+                                              >
+                                                {p.label}
+                                              </button>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={handleCommitMultiQueue}
+                                  className="w-full py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs cursor-pointer"
+                                >
+                                  + Log All {multiQueue.length} Items to {activeTargetWindowLabel}
+                                </button>
+                              </div>
+                            )}
                           </div>
-                          <span className="font-mono text-[11px] text-amber-300/90 shrink-0">
-                            {item.kcal} kcal / {item.mode === 'unit' ? '1 unit' : item.baseUnit}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
+                        ) : (
+                          /* VIEW B: EXCLUSIVE PORTION, PREP MATRIX & MACRO CARD */
+                          <div className="bg-slate-950 border border-emerald-500/40 rounded-lg p-3.5 space-y-3">
+                            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedDbItem(null)}
+                                className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 text-sky-300 border border-slate-700 font-mono text-[11px] font-bold cursor-pointer shrink-0"
+                              >
+                                ← Back to Search
+                              </button>
+                              <span className="text-[10px] font-mono text-slate-400 truncate">Base: {selectedDbItem.baseUnit}</span>
+                            </div>
 
-                    {selectedDbItem && (
-                      <div className="bg-slate-950 border border-slate-800 rounded-lg p-3.5 space-y-3">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold text-emerald-300">{selectedDbItem.name}</span>
-                          <div className="flex items-center gap-3">
-                            <span className="text-[11px] font-mono text-slate-400">Base: {selectedDbItem.baseUnit}</span>
-                            <button onClick={() => setSelectedDbItem(null)} className="text-slate-500 hover:text-slate-300 cursor-pointer font-bold text-lg leading-none">&times;</button>
-                          </div>
-                        </div>
+                            <div className="text-sm font-bold text-emerald-300 leading-snug">
+                              [{selectedDbItem.rowId}] {selectedDbItem.name}
+                            </div>
 
-                        {selectedDbItem.mode === 'unit' && selectedDbItem.unitMassG && (
-                          <div className="flex gap-2 text-[11px]">
+                            {selectedDbItem.mode === 'unit' && selectedDbItem.unitMassG && (
+                              <div className="flex gap-2 text-[11px]">
+                                <button
+                                  type="button"
+                                  onClick={() => { setInputMode('units'); setInputValue('1'); }}
+                                  className={`flex-1 py-1 rounded border cursor-pointer ${inputMode === 'units' ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 font-semibold' : 'bg-slate-900 border-slate-800 text-slate-400'}`}
+                                >
+                                  By Units (1 pc = {selectedDbItem.kcal} kcal)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => { setInputMode('mass'); setInputValue(String(selectedDbItem.unitMassG)); }}
+                                  className={`flex-1 py-1 rounded border cursor-pointer ${inputMode === 'mass' ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 font-semibold' : 'bg-slate-900 border-slate-800 text-slate-400'}`}
+                                >
+                                  By Grams (~{selectedDbItem.unitMassG}g/unit)
+                                </button>
+                              </div>
+                            )}
+
+                            {/* BASE INGREDIENT + PREPARATION MATRIX (with Editable Ghee/Oil Grams) */}
+                            {(() => {
+                              const prepMods = getPrepModifiersForItem(selectedDbItem);
+                              if (prepMods.length === 0) return null;
+                              return (
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[10px] font-mono uppercase text-amber-300 font-bold">
+                                      🍳 Preparation / Finish Modifier
+                                    </span>
+                                    {activePrepId !== 'base' && (
+                                      <div className="inline-flex items-center gap-1 text-[10px] font-mono text-amber-200">
+                                        <span>Ghee/Oil:</span>
+                                        <input
+                                          type="number"
+                                          step="0.5"
+                                          min="0"
+                                          value={customFatG}
+                                          onChange={(e) => setCustomFatG(e.target.value)}
+                                          className="w-12 bg-slate-900 border border-amber-500/50 rounded px-1 py-0.5 text-center text-amber-200 font-bold"
+                                          title="Adjust exact ghee/oil grams (9 kcal/g)"
+                                        />
+                                        <span>g</span>
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {prepMods.map(mod => (
+                                      <button
+                                        key={mod.id}
+                                        type="button"
+                                        onClick={() => {
+                                          setActivePrepId(mod.id);
+                                          if (mod.id === 'base') {
+                                            setCustomFatG('0');
+                                          } else {
+                                            const effMass = scaledPreview.effectiveMassG || 100;
+                                            const autoFat = mod.per100 ? Number(((mod.defaultFatG || 0) * (effMass / 100)).toFixed(1)) : (mod.defaultFatG || 0);
+                                            setCustomFatG(String(autoFat));
+                                          }
+                                        }}
+                                        className={`px-2 py-1 rounded text-[11px] font-mono border cursor-pointer transition ${
+                                          activePrepId === mod.id
+                                            ? 'bg-amber-500/25 text-amber-200 border-amber-400 font-bold'
+                                            : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-amber-500/50'
+                                        }`}
+                                      >
+                                        {mod.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              );
+                            })()}
+
+                            {/* v6.0 HOUSEHOLD MEASURES ENGINE (Katori / Glass / Spoon / Piece) */}
+                            {(() => {
+                              const hPresets = getHouseholdPresetsForItem(selectedDbItem, householdSizes);
+                              const activePresetObj = hPresets.find(p => p.id === activeHouseholdId) || null;
+                              return (
+                                <div className="space-y-2">
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <span className="text-[10px] font-mono uppercase text-sky-300 font-bold">
+                                      🥣 Household Measures {loggingMode === 'precision' ? '(Quick-Fill)' : ''}
+                                    </span>
+                                    <div className="flex items-center gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => setShowCalibrateBowls(!showCalibrateBowls)}
+                                        className="text-[10px] font-mono text-sky-300 hover:text-white underline cursor-pointer"
+                                      >
+                                        {showCalibrateBowls ? 'Done Calibrating' : '⚙ Edit Katori/Cup Sizes'}
+                                      </button>
+                                      {loggingMode === 'casual' && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setShowExactInCasual(!showExactInCasual)}
+                                          className="text-[10px] font-mono text-slate-400 hover:text-emerald-300 underline cursor-pointer"
+                                        >
+                                          {showExactInCasual ? 'Hide Grams' : 'Exact Grams'}
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {showCalibrateBowls && (
+                                    <div className="bg-slate-900 border border-sky-500/40 rounded-lg p-2.5 space-y-2 text-[10px] font-mono">
+                                      <div className="flex items-center justify-between text-sky-200 font-bold">
+                                        <span>Customize Kitchen Bowl, Cup &amp; Roti Sizes (g/ml)</span>
+                                        <button
+                                          type="button"
+                                          onClick={() => setHouseholdSizes(DEFAULT_HOUSEHOLD_SIZES)}
+                                          className="text-amber-300 hover:underline cursor-pointer font-normal"
+                                        >
+                                          ↺ Reset Defaults
+                                        </button>
+                                      </div>
+                                      <div className="grid grid-cols-3 gap-1.5">
+                                        {[
+                                          { k: 'smallKatori', l: 'Sm Katori (g)' },
+                                          { k: 'mediumKatori', l: 'Med Katori (g)' },
+                                          { k: 'largeBowl', l: 'Lg Bowl (g)' },
+                                          { k: 'smallGlass', l: 'Cup/Sm Glass' },
+                                          { k: 'regGlass', l: 'Reg Glass (ml)' },
+                                          { k: 'largeMug', l: 'Lg Mug (ml)' },
+                                          { k: 'smallRoti', l: 'Sm Roti (g)' },
+                                          { k: 'regRoti', l: 'Reg Roti (g)' },
+                                          { k: 'largeRoti', l: 'Lg Roti (g)' }
+                                        ].map(f => (
+                                          <div key={f.k}>
+                                            <label className="block text-[9px] text-slate-400">{f.l}</label>
+                                            <input
+                                              type="number"
+                                              value={householdSizes[f.k]}
+                                              onChange={(e) => setHouseholdSizes(prev => ({ ...prev, [f.k]: Number(e.target.value || 0) }))}
+                                              className="w-full bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-white"
+                                            />
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {hPresets.map(p => {
+                                      const isSel = activeHouseholdId === p.id;
+                                      return (
+                                        <button
+                                          key={p.id}
+                                          type="button"
+                                          onClick={() => handleApplyHouseholdPreset(p, 1)}
+                                          className={`px-2 py-1 rounded text-[11px] font-mono border cursor-pointer transition ${
+                                            isSel
+                                              ? 'bg-sky-500/25 text-sky-200 border-sky-400 font-bold'
+                                              : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-sky-500/50'
+                                          }`}
+                                        >
+                                          {p.label} {!p.isUnits && <span className="text-[9px] text-slate-400">({p.qty}{p.unit})</span>}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+
+                                  {activePresetObj && (
+                                    <div className="flex items-center gap-1.5 pt-0.5">
+                                      <span className="text-[10px] font-mono text-slate-400">Multiplier:</span>
+                                      {[0.5, 1, 1.5, 2].map(m => (
+                                        <button
+                                          key={m}
+                                          type="button"
+                                          onClick={() => handleApplyHouseholdPreset(activePresetObj, m)}
+                                          className={`px-2 py-0.5 rounded text-[10px] font-mono border cursor-pointer ${
+                                            householdMult === m
+                                              ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400 font-bold'
+                                              : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-white'
+                                          }`}
+                                        >
+                                          {m}×
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
+
+                            {(loggingMode === 'precision' || showExactInCasual) && (
+                              <div className="grid grid-cols-2 gap-2.5 pt-1 border-t border-slate-800/70">
+                                <div>
+                                  <label className="block text-[10px] text-slate-400 mb-1">
+                                    {selectedDbItem.mode === 'unit' && inputMode === 'units' ? 'Units / Pieces' : 'SF-400 Net Mass (g / ml)'}
+                                  </label>
+                                  <input
+                                    type="number" step="0.1" value={inputValue}
+                                    onChange={(e) => {
+                                      setInputValue(e.target.value);
+                                      setActiveHouseholdId(null);
+                                    }}
+                                    className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-sm font-mono text-white"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] text-slate-400 mb-1">Note / Context</label>
+                                  <input
+                                    type="text" placeholder="e.g. 3 pcs or cooked" value={pieceNote}
+                                    onChange={(e) => setPieceNote(e.target.value)}
+                                    className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs font-mono text-white"
+                                  />
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="grid grid-cols-4 gap-1.5 text-center font-mono text-xs">
+                              <div className="bg-slate-900 p-1.5 rounded border border-slate-800"><div className="text-[10px] text-slate-400">KCAL</div><div className="font-bold text-amber-300">{scaledPreview.kcal.toFixed(1)}</div></div>
+                              <div className="bg-slate-900 p-1.5 rounded border border-slate-800"><div className="text-[10px] text-slate-400">PROT</div><div className="font-bold text-sky-300">{scaledPreview.protein.toFixed(1)}g</div></div>
+                              <div className="bg-slate-900 p-1.5 rounded border border-slate-800"><div className="text-[10px] text-slate-400">CARB</div><div className="font-bold text-emerald-300">{scaledPreview.carbs.toFixed(1)}g</div></div>
+                              <div className="bg-slate-900 p-1.5 rounded border border-slate-800"><div className="text-[10px] text-slate-400">FAT</div><div className="font-bold text-rose-300">{scaledPreview.fat.toFixed(1)}g</div></div>
+                            </div>
+
                             <button
                               type="button"
-                              onClick={() => { setInputMode('units'); setInputValue('1'); }}
-                              className={`flex-1 py-1 rounded border cursor-pointer ${inputMode === 'units' ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 font-semibold' : 'bg-slate-900 border-slate-800 text-slate-400'}`}
+                              onClick={handleAddFromScale}
+                              className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer"
                             >
-                              By Units (1 pc = {selectedDbItem.kcal} kcal)
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => { setInputMode('mass'); setInputValue(String(selectedDbItem.unitMassG)); }}
-                              className={`flex-1 py-1 rounded border cursor-pointer ${inputMode === 'mass' ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 font-semibold' : 'bg-slate-900 border-slate-800 text-slate-400'}`}
-                            >
-                              By Grams (~{selectedDbItem.unitMassG}g/unit)
+                              + Log to {activeTargetWindowLabel}
                             </button>
                           </div>
                         )}
-
-                        <div className="grid grid-cols-2 gap-2.5">
-                          <div>
-                            <label className="block text-[10px] text-slate-400 mb-1">
-                              {selectedDbItem.mode === 'unit' && inputMode === 'units' ? 'Units / Pieces' : 'SF-400 Net Mass (g / ml)'}
-                            </label>
-                            <input
-                              type="number" step="0.1" value={inputValue}
-                              onChange={(e) => setInputValue(e.target.value)}
-                              className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-sm font-mono text-white"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[10px] text-slate-400 mb-1">Note / Context</label>
-                            <input
-                              type="text" placeholder="e.g. 3 pcs or cooked" value={pieceNote}
-                              onChange={(e) => setPieceNote(e.target.value)}
-                              className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs font-mono text-white"
-                            />
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-4 gap-1.5 text-center font-mono text-xs">
-                          <div className="bg-slate-900 p-1.5 rounded border border-slate-800"><div className="text-[10px] text-slate-400">KCAL</div><div className="font-bold text-amber-300">{scaledPreview.kcal.toFixed(1)}</div></div>
-                          <div className="bg-slate-900 p-1.5 rounded border border-slate-800"><div className="text-[10px] text-slate-400">PROT</div><div className="font-bold text-sky-300">{scaledPreview.protein.toFixed(1)}g</div></div>
-                          <div className="bg-slate-900 p-1.5 rounded border border-slate-800"><div className="text-[10px] text-slate-400">CARB</div><div className="font-bold text-emerald-300">{scaledPreview.carbs.toFixed(1)}g</div></div>
-                          <div className="bg-slate-900 p-1.5 rounded border border-slate-800"><div className="text-[10px] text-slate-400">FAT</div><div className="font-bold text-rose-300">{scaledPreview.fat.toFixed(1)}g</div></div>
-                        </div>
-
-                        <div className="flex gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedDbItem(null)}
-                            className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            onClick={handleAddFromScale}
-                            className="flex-1 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs cursor-pointer"
-                          >
-                            + Log to {activeMealWindows.find(w => w.id === selectedMealWindow)?.label || selectedMealWindow}
-                          </button>
-                        </div>
-                      </div>
-                    )}
                       </div>
                     )}
                   </div>
@@ -3696,12 +4574,48 @@ ${trailingRows}
                                     </div>
                                     <button
                                       type="button"
-                                      onClick={() => handleSaveWindowAsPreset(mw.id, mw.label)}
+                                      onClick={() => subsetPresetWindowId === mw.id ? setSubsetPresetWindowId(null) : handleOpenSubsetPresetPicker(mw.id, mw.label)}
                                       className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 cursor-pointer shrink-0"
                                     >
-                                      ★ Save Preset
+                                      {subsetPresetWindowId === mw.id ? '✕ Cancel Preset' : '★ Save Preset'}
                                     </button>
                                   </div>
+
+                                  {subsetPresetWindowId === mw.id && (
+                                    <div className="mt-2 p-2.5 rounded-lg bg-slate-900 border border-amber-500/40 space-y-2 text-xs">
+                                      <div className="text-[10px] font-mono uppercase text-amber-300 font-bold">
+                                        Select items to include in preset:
+                                      </div>
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {items.map(it => (
+                                          <label key={it.id} className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-slate-950 border border-slate-700 text-[11px] text-slate-200 cursor-pointer">
+                                            <input
+                                              type="checkbox"
+                                              checked={Boolean(subsetSelectedIds[it.id])}
+                                              onChange={(e) => setSubsetSelectedIds(prev => ({ ...prev, [it.id]: e.target.checked }))}
+                                            />
+                                            <span className="truncate max-w-[160px]">{it.name}</span>
+                                          </label>
+                                        ))}
+                                      </div>
+                                      <div className="flex items-center gap-2">
+                                        <input
+                                          type="text"
+                                          value={subsetPresetName}
+                                          onChange={(e) => setSubsetPresetName(e.target.value)}
+                                          placeholder="Preset name..."
+                                          className="flex-1 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-white"
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() => handleCommitSubsetPreset(mw.id)}
+                                          className="px-3 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-bold text-[11px] cursor-pointer shrink-0"
+                                        >
+                                          ★ Save ({items.filter(i => subsetSelectedIds[i.id]).length})
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
                                 </td>
                               </tr>
 
@@ -3863,8 +4777,58 @@ ${trailingRows}
                         Consolidated Master Reference Database ({filteredMasterDbView.length} / {masterDb.length} Rows)
                       </h3>
                       <p className="text-[11px] text-slate-400">
-                        Filter by category, search by name or Row ID, or click <strong>✎ Edit</strong> to modify macros inline.
+                        Filter by category, search by name or Row ID, deduplicate redundant prep rows, or export a fresh <code>database.js</code>.
                       </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const { redundantIds, reasons } = findRedundantPrepRows(masterDb);
+                          if (redundantIds.size === 0) {
+                            alert('Your Master DB is already clean — no redundant tadka/prep duplicates found!');
+                            return;
+                          }
+                          if (confirm(`Found ${redundantIds.size} redundant preparation row(s) now handled by the Prep Matrix:\n\n${reasons.join('\n')}\n\nRemove these from Master DB? (Past logged meals stay 100% untouched.)`)) {
+                            setMasterDb(prev => prev.filter(r => !redundantIds.has(r.id)));
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 cursor-pointer"
+                      >
+                        ✨ Deduplicate Prep Rows
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const baseline = window.DEFAULT_PROTOCOL_DATA?.masterDb;
+                          if (!Array.isArray(baseline) || baseline.length === 0) {
+                            alert('No baseline database.js found in memory.');
+                            return;
+                          }
+                          if (confirm(`Replace live Master DB (${masterDb.length} rows) with the clean baseline from database.js (${baseline.length} rows)?\n\nYour daily food logs and presets will stay 100% untouched.`)) {
+                            setMasterDb(normalizeMasterDbTags(baseline));
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 cursor-pointer"
+                        title="Sync live Master DB from your clean database.js file"
+                      >
+                        ↺ Load database.js
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const jsText = exportCleanDatabaseJs(daysArchive, viewedDayIndex, masterDb, mealPresets, protocolRules);
+                          const blob = new Blob([jsText], { type: 'application/javascript' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = 'database.js';
+                          a.click();
+                        }}
+                        className="px-2.5 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40 cursor-pointer"
+                      >
+                        ⬇ Export database.js
+                      </button>
                     </div>
                   </div>
 
@@ -4031,6 +4995,242 @@ ${trailingRows}
                 <pre className="w-full bg-slate-950 border border-slate-800 rounded-lg p-3 text-xs font-mono text-slate-200 overflow-x-auto whitespace-pre-wrap select-text">
                   {protocolMarkdownReport}
                 </pre>
+              </div>
+            )}
+
+            {/* TAB 6: DYNAMIC MEDS & SUPPLEMENTS REGIMENS */}
+            {activeTab === 'meds' && (
+              <div className="space-y-4">
+                {/* Add New Regimen Card */}
+                <div className="bg-slate-900 border border-violet-500/30 rounded-xl p-4 space-y-3">
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-violet-300">
+                      💊 Add New Supplement or Acute Medicine Regimen
+                    </h3>
+                    <p className="text-[11px] text-slate-400">
+                      Configure frequency, dose, and optional course length. Archiving a finished regimen stops future prompts while preserving every past day log permanently.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1">Name</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. B-Complex, Montair LC, Cough Syrup"
+                        value={newMedDraft.name}
+                        onChange={(e) => setNewMedDraft(d => ({ ...d, name: e.target.value }))}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1">Type</label>
+                      <select
+                        value={newMedDraft.type}
+                        onChange={(e) => setNewMedDraft(d => ({ ...d, type: e.target.value }))}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+                      >
+                        <option value="supplement">Supplement / Vitamin</option>
+                        <option value="medicine">Acute Medicine / Antibiotic</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1">Dose / Unit</label>
+                      <input
+                        type="text"
+                        placeholder="1 tab / 5 ml / 1 cap"
+                        value={newMedDraft.doseUnit}
+                        onChange={(e) => setNewMedDraft(d => ({ ...d, doseUnit: e.target.value }))}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1">Frequency</label>
+                      <select
+                        value={newMedDraft.frequency}
+                        onChange={(e) => setNewMedDraft(d => ({ ...d, frequency: e.target.value }))}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+                      >
+                        {MED_FREQUENCIES.map(f => <option key={f.id} value={f.id}>{f.label}</option>)}
+                      </select>
+                    </div>
+
+                    {newMedDraft.frequency === 'weekly' && (
+                      <div>
+                        <label className="block text-[10px] text-slate-400 mb-1">Day of Week</label>
+                        <select
+                          value={newMedDraft.dayOfWeek}
+                          onChange={(e) => setNewMedDraft(d => ({ ...d, dayOfWeek: Number(e.target.value) }))}
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+                        >
+                          {['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((dn, idx) => (
+                            <option key={dn} value={idx}>{dn}</option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1">Total Course Doses (Optional)</label>
+                      <input
+                        type="number"
+                        placeholder="e.g. 60 or 10"
+                        value={newMedDraft.totalCourseDoses}
+                        onChange={(e) => setNewMedDraft(d => ({ ...d, totalCourseDoses: e.target.value }))}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1">Prior Doses (Pre-App)</label>
+                      <input
+                        type="number"
+                        placeholder="e.g. 0 or 14"
+                        value={newMedDraft.priorDoses}
+                        onChange={(e) => setNewMedDraft(d => ({ ...d, priorDoses: e.target.value }))}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1">Start Day Index</label>
+                      <input
+                        type="number"
+                        value={newMedDraft.startDay}
+                        onChange={(e) => setNewMedDraft(d => ({ ...d, startDay: e.target.value }))}
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono"
+                      />
+                    </div>
+
+                    <div className="flex items-end">
+                      <button
+                        type="button"
+                        onClick={handleAddMedRegimen}
+                        className="w-full py-1.5 px-3 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold cursor-pointer"
+                      >
+                        + Add Regimen
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Active & Archived Regimens List */}
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2.5">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-white">
+                    Configured Regimens ({medRegimens.length})
+                  </h3>
+                  <div className="divide-y divide-slate-800/70">
+                    {medRegimens.map(reg => {
+                      const isArchived = reg.endDay !== null && reg.endDay !== undefined;
+                      const cumDoses = getRegimenCumulativeDoses(reg);
+                      const freqLabel = MED_FREQUENCIES.find(f => f.id === reg.frequency)?.label || reg.frequency;
+                      const isEditingMed = editingMedId === reg.id;
+
+                      if (isEditingMed) {
+                        return (
+                          <div key={reg.id} className="py-3 bg-slate-950/70 rounded-lg px-3 my-1 border border-violet-500/40 space-y-2.5 text-xs">
+                            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                              <div>
+                                <label className="block text-[9px] text-slate-400 mb-0.5">Name</label>
+                                <input value={medEditDraft.name || ''} onChange={e => setMedEditDraft(d => ({ ...d, name: e.target.value }))} className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-[9px] text-slate-400 mb-0.5">Dose Unit</label>
+                                <input value={medEditDraft.doseUnit || ''} onChange={e => setMedEditDraft(d => ({ ...d, doseUnit: e.target.value }))} className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white font-mono" />
+                              </div>
+                              <div>
+                                <label className="block text-[9px] text-slate-400 mb-0.5">Frequency</label>
+                                <select value={medEditDraft.frequency || 'daily'} onChange={e => setMedEditDraft(d => ({ ...d, frequency: e.target.value }))} className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white">
+                                  {MED_FREQUENCIES.map(f => <option key={f.id} value={f.id}>{f.label}</option>)}
+                                </select>
+                              </div>
+                              <div>
+                                <label className="block text-[9px] text-slate-400 mb-0.5">Prior Doses (Pre-App)</label>
+                                <input type="number" value={medEditDraft.priorDoses ?? 0} onChange={e => setMedEditDraft(d => ({ ...d, priorDoses: e.target.value }))} className="w-full bg-slate-900 border border-amber-500/50 rounded px-2 py-1 text-amber-200 font-mono font-bold" />
+                              </div>
+                              <div>
+                                <label className="block text-[9px] text-slate-400 mb-0.5">Total Course Doses</label>
+                                <input type="number" value={medEditDraft.totalCourseDoses ?? ''} onChange={e => setMedEditDraft(d => ({ ...d, totalCourseDoses: e.target.value }))} className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white font-mono" />
+                              </div>
+                              <div>
+                                <label className="block text-[9px] text-slate-400 mb-0.5">Start Day</label>
+                                <input type="number" value={medEditDraft.startDay ?? 98} onChange={e => setMedEditDraft(d => ({ ...d, startDay: e.target.value }))} className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white font-mono" />
+                              </div>
+                            </div>
+                            <div className="flex justify-end gap-2 font-mono text-[11px]">
+                              <button type="button" onClick={() => setEditingMedId(null)} className="px-2.5 py-1 rounded bg-slate-800 text-slate-300 cursor-pointer">Cancel</button>
+                              <button type="button" onClick={handleSaveEditMed} className="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer">✓ Save Changes</button>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div key={reg.id} className="py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono uppercase ${
+                                reg.type === 'medicine' ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30' : 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
+                              }`}>
+                                {reg.type === 'medicine' ? 'Med' : 'Supp'}
+                              </span>
+                              <span className={`font-bold ${isArchived ? 'text-slate-400 line-through' : 'text-white'}`}>
+                                {reg.name}
+                              </span>
+                              {isArchived && (
+                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
+                                  Ended D{reg.endDay}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-400">
+                              {reg.doseUnit} • {freqLabel} • Start D{reg.startDay}{Number(reg.priorDoses || 0) > 0 ? ` (+${reg.priorDoses} prior)` : ''} • Logged: <strong className="text-emerald-300">{cumDoses}{reg.totalCourseDoses ? `/${reg.totalCourseDoses}` : ''}</strong> doses
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditMed(reg)}
+                              className="px-2 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40 cursor-pointer"
+                            >
+                              ✎ Edit
+                            </button>
+                            {!isArchived ? (
+                              <button
+                                type="button"
+                                onClick={() => setMedRegimens(prev => prev.map(r => r.id === reg.id ? { ...r, endDay: viewedDayIndex - 1 } : r))}
+                                className="px-2.5 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 cursor-pointer"
+                                title="Stops future prompts while keeping all historical logs intact"
+                              >
+                                ✓ Complete / Archive
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setMedRegimens(prev => prev.map(r => r.id === reg.id ? { ...r, endDay: null } : r))}
+                                className="px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 cursor-pointer"
+                              >
+                                ↺ Reactivate
+                              </button>
+                            )}
+                            {!reg.legacyKey && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (confirm(`Delete "${reg.name}" from regimen list?`)) {
+                                    setMedRegimens(prev => prev.filter(r => r.id !== reg.id));
+                                  }
+                                }}
+                                className="px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 cursor-pointer"
+                              >
+                                🗑
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             )}
 
