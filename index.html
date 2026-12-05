@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="SF-400 Ledger v5" />
-  <title>SF-400 Protocol Ledger v5.2</title>
+  <title>SF-400 Protocol Ledger v5.3</title>
 
   <!-- 1. BASELINE DATABASE (database.js) -->
   <script src="./database.js"></script>
@@ -113,6 +113,78 @@
       { id: 'kinetic', label: 'High Kinetic / Sortie (2,700)', kcal: 2700 }
     ];
 
+    const QUICK_MEAL_PRESETS = [
+      'Early Morning',
+      'Breakfast',
+      'Brunch',
+      'Midday Refuel',
+      'Lunch',
+      'Evening Snack',
+      'Street Refuel',
+      'Dinner',
+      'Late Night'
+    ];
+
+    function getTodayProtocolDayIndex() {
+      const baseDate = new Date(2026, 9, 24); // Oct 24, 2026 = Day 104
+      const now = new Date();
+      const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const diffDays = Math.round((todayMidnight - baseDate) / 86400000);
+      return Math.max(105, 104 + diffDays);
+    }
+
+    function getDayIndexForDate(year, month, day) {
+      const baseDate = new Date(2026, 9, 24);
+      const target = new Date(year, month, day);
+      return 104 + Math.round((target - baseDate) / 86400000);
+    }
+
+    function getDefaultWindowNameForHour() {
+      const h = new Date().getHours();
+      if (h < 8) return 'Early Morning';
+      if (h < 11) return 'Breakfast';
+      if (h < 13) return 'Brunch';
+      if (h < 16) return 'Lunch';
+      if (h < 19) return 'Evening Snack';
+      if (h < 22) return 'Dinner';
+      return 'Late Night';
+    }
+
+    function extractWindowDescriptor(label) {
+      if (!label) return 'Meal';
+      const m = label.match(/^Meal\s*\d+\s*\((.+)\)$/i);
+      if (m) return m[1].trim();
+      const stripped = label.replace(/^Meal\s*\d+\s*/i, '').trim();
+      return stripped || label.trim();
+    }
+
+    function renumberWindowsList(windows) {
+      return (windows || []).map((w, idx) => {
+        const desc = extractWindowDescriptor(w.label);
+        return {
+          ...w,
+          label: desc && desc.toLowerCase() !== `meal ${idx + 1}` ? `Meal ${idx + 1} (${desc})` : `Meal ${idx + 1}`
+        };
+      });
+    }
+
+    function sanitizeForFirebase(val) {
+      if (val === undefined) return null;
+      if (val === null || typeof val !== 'object') {
+        return (typeof val === 'number' && Number.isNaN(val)) ? 0 : val;
+      }
+      if (Array.isArray(val)) {
+        return val.map(v => sanitizeForFirebase(v));
+      }
+      const out = {};
+      Object.keys(val).forEach(k => {
+        if (val[k] !== undefined) {
+          out[k] = sanitizeForFirebase(val[k]);
+        }
+      });
+      return out;
+    }
+
     function getCalendarInfoForDay(dayIndex) {
       const baseDate = new Date(2026, 9, 24); // Month 9 = October
       const diff = dayIndex - 104;
@@ -123,6 +195,9 @@
       const mName = months[target.getMonth()];
       const dNum = target.getDate();
       return {
+        year: target.getFullYear(),
+        month: target.getMonth(),
+        dayOfMonth: dNum,
         weekday: wDay,
         dateStr: `${wDay}, ${mName} ${dNum}`,
         isWednesday: target.getDay() === 3,
@@ -142,7 +217,8 @@
         const hasBody = Boolean(bm.weightKg || bm.waistCm || bm.chestCm || bm.bicepCm || bm.shouldersCm || bm.thighCm);
         const anc = d.anchors || {};
         const hasAnchors = Boolean(anc.waterMl > 0 || anc.zeroSodaCans > 0 || anc.b12Taken || anc.d3Taken);
-        if (idx <= minProtectedDay || hasItems || hasManual || hasBody || hasAnchors) {
+        const isPaused = Boolean(d.isPaused);
+        if (idx <= minProtectedDay || hasItems || hasManual || hasBody || hasAnchors || isPaused) {
           cleaned[idx] = d;
         }
       });
@@ -190,9 +266,23 @@
         return pruneEmptyFutureDays(merged, 105);
       });
 
+      const calendarTodayIndex = useMemo(() => getTodayProtocolDayIndex(), []);
+
       const [viewedDayIndex, setViewedDayIndex] = useState(() => {
-        const saved = localStorage.getItem('protocol_v4_viewed_day');
-        return saved ? Math.max(Number(saved), 105) : (DEFAULT_DATA.viewedDayIndex || 105);
+        const todayIdx = getTodayProtocolDayIndex();
+        const savedRaw = localStorage.getItem('protocol_v4_viewed_day');
+        const saved = savedRaw ? Number(savedRaw) : null;
+        const nowHour = new Date().getHours();
+        // Before 4 AM, keep user on yesterday if they were actively wrapping up that day
+        if (saved && saved >= todayIdx - 1 && nowHour < 4) return saved;
+        if (saved && saved >= todayIdx) return saved;
+        return todayIdx;
+      });
+
+      const [showCalendarPopover, setShowCalendarPopover] = useState(false);
+      const [calViewMonth, setCalViewMonth] = useState(() => {
+        const info = getCalendarInfoForDay(getTodayProtocolDayIndex());
+        return { year: info.year, month: info.month };
       });
 
       const normalizeMasterDbTags = (list) => {
@@ -375,6 +465,41 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         setFbKey(cleanKey);
       };
 
+      const applyRemoteSnapshot = (remote) => {
+        if (!remote || !remote.daysArchive || Object.keys(remote.daysArchive).length === 0) return false;
+        const localTs = Number(localStorage.getItem('sf400_last_local_update') || 0);
+        const remoteTs = Number(remote.updatedAt || 0);
+        if (remoteTs > localTs && remote.deviceId !== deviceIdRef.current) {
+          isRemoteUpdateRef.current = true;
+          skipNextPushRef.current = true;
+          setDaysArchive(pruneEmptyFutureDays(remote.daysArchive, 105));
+          if (Array.isArray(remote.masterDb) && remote.masterDb.length > 0) {
+            setMasterDb(normalizeMasterDbTags(remote.masterDb));
+          }
+          if (Array.isArray(remote.mealPresets)) setMealPresets(remote.mealPresets);
+          if (remote.protocolRules) setProtocolRules(prev => ({ ...prev, ...remote.protocolRules }));
+          if (remote.pantryStock) setPantryStock(remote.pantryStock);
+          if (remote.activeVariants) setActiveVariants(remote.activeVariants);
+          localStorage.setItem('sf400_last_local_update', String(remoteTs));
+          setTimeout(() => { isRemoteUpdateRef.current = false; }, 200);
+          return true;
+        }
+        return false;
+      };
+
+      const pullFromFirebase = async () => {
+        const dbRef = fbRefHolder.current;
+        if (!dbRef) return;
+        try {
+          const snap = await dbRef.get();
+          const remote = snap.val();
+          if (remote) applyRemoteSnapshot(remote);
+          setFbSyncStatus('Live ✓');
+        } catch (err) {
+          console.error('Firebase Wake-Up Pull Error:', err);
+        }
+      };
+
       const pushToFirebase = async (forceNow = false) => {
         const dbRef = fbRefHolder.current;
         if (!dbRef) return;
@@ -383,18 +508,17 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         try {
           setFbSyncStatus('Saving...');
           const nowTs = Date.now();
-          const payload = {
+          const payload = sanitizeForFirebase({
             version: 5,
             updatedAt: nowTs,
             deviceId: deviceIdRef.current,
             daysArchive: pruneEmptyFutureDays(daysArchive, 105),
-            viewedDayIndex,
             masterDb,
             mealPresets,
             protocolRules,
             pantryStock,
             activeVariants
-          };
+          });
           await dbRef.set(payload);
           localStorage.setItem('sf400_last_local_update', String(nowTs));
           setFbSyncStatus('Live ✓');
@@ -418,26 +542,8 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
 
           const listener = dbRef.on('value', (snapshot) => {
             const remote = snapshot.val();
-            const localTs = Number(localStorage.getItem('sf400_last_local_update') || 0);
-
             if (remote && remote.daysArchive && Object.keys(remote.daysArchive).length > 0) {
-              const remoteTs = Number(remote.updatedAt || 0);
-              // Adopt cloud state if cloud is newer (prevents stale mobile tab from overwriting laptop)
-              if (remoteTs > localTs && remote.deviceId !== deviceIdRef.current) {
-                isRemoteUpdateRef.current = true;
-                skipNextPushRef.current = true;
-                setDaysArchive(pruneEmptyFutureDays(remote.daysArchive, 105));
-                if (Array.isArray(remote.masterDb) && remote.masterDb.length > 0) {
-                  setMasterDb(normalizeMasterDbTags(remote.masterDb));
-                }
-                if (Array.isArray(remote.mealPresets)) setMealPresets(remote.mealPresets);
-                if (remote.protocolRules) setProtocolRules(prev => ({ ...prev, ...remote.protocolRules }));
-                if (remote.pantryStock) setPantryStock(remote.pantryStock);
-                if (remote.activeVariants) setActiveVariants(remote.activeVariants);
-                if (remote.viewedDayIndex) setViewedDayIndex(remote.viewedDayIndex);
-                localStorage.setItem('sf400_last_local_update', String(remoteTs));
-                setTimeout(() => { isRemoteUpdateRef.current = false; }, 150);
-              }
+              applyRemoteSnapshot(remote);
               hasHydratedCloudRef.current = true;
               setFbSyncStatus('Live ✓');
             } else {
@@ -450,8 +556,18 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
             setFbSyncStatus('Auth/Rule Error');
           });
 
+          const onWakeUp = () => {
+            if (document.visibilityState === 'visible') pullFromFirebase();
+          };
+          window.addEventListener('focus', onWakeUp);
+          window.addEventListener('online', onWakeUp);
+          document.addEventListener('visibilitychange', onWakeUp);
+
           return () => {
             dbRef.off('value', listener);
+            window.removeEventListener('focus', onWakeUp);
+            window.removeEventListener('online', onWakeUp);
+            document.removeEventListener('visibilitychange', onWakeUp);
             fbRefHolder.current = null;
             hasHydratedCloudRef.current = false;
           };
@@ -522,15 +638,16 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         dayIndex: viewedDayIndex,
         label: calInfo.defaultLabel,
         items: [],
-        mealWindows: DEFAULT_MEAL_WINDOWS,
+        mealWindows: [],
         manualKcal: null, manualProtein: null, manualCarbs: null, manualFat: null,
         bodyMetrics: {},
         anchors: { waterMl: 0, zeroSodaCans: 0, b12Taken: false, d3Taken: false },
         tdeeBase: protocolRules.tdeeBaseline || 2450,
-        kineticBurnKcal: 0
+        kineticBurnKcal: 0,
+        isPaused: false
       };
 
-      const activeMealWindows = currentDayObj.mealWindows || DEFAULT_MEAL_WINDOWS;
+      const activeMealWindows = Array.isArray(currentDayObj.mealWindows) ? currentDayObj.mealWindows : [];
       const currentBody = currentDayObj.bodyMetrics || {};
       const currentAnchors = currentDayObj.anchors || { waterMl: 0, zeroSodaCans: 0, b12Taken: false, d3Taken: false };
       const currentDayTdee = getDayTdee(currentDayObj, protocolRules.tdeeBaseline);
@@ -540,8 +657,8 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
       }, [viewedDayIndex, currentDayObj?.label]);
 
       useEffect(() => {
-        if (!activeMealWindows.some(w => w.id === selectedMealWindow)) {
-          setSelectedMealWindow(activeMealWindows[0]?.id || 'Meal 1');
+        if (activeMealWindows.length > 0 && !activeMealWindows.some(w => w.id === selectedMealWindow)) {
+          setSelectedMealWindow(activeMealWindows[activeMealWindows.length - 1].id);
         }
       }, [viewedDayIndex, activeMealWindows]);
 
@@ -558,15 +675,109 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
             dayIndex: viewedDayIndex,
             label: calInfo.defaultLabel,
             items: [],
-            mealWindows: DEFAULT_MEAL_WINDOWS,
+            mealWindows: [],
             manualKcal: null, manualProtein: null, manualCarbs: null, manualFat: null,
             bodyMetrics: {},
             anchors: { waterMl: 0, zeroSodaCans: 0, b12Taken: false, d3Taken: false },
             tdeeBase: protocolRules.tdeeBaseline || 2450,
-            kineticBurnKcal: 0
+            kineticBurnKcal: 0,
+            isPaused: false
           };
           return { ...prev, [viewedDayIndex]: updaterFn(base) };
         });
+      };
+
+      // Dynamically add a meal window with sequential Meal 1, Meal 2... numbering
+      const handleQuickAddMealWindow = (descriptor) => {
+        let createdId = null;
+        updateCurrentDay(base => {
+          const existing = Array.isArray(base.mealWindows) ? base.mealWindows : [];
+          // If a window with the same descriptor already exists, just select it
+          const dup = existing.find(w => extractWindowDescriptor(w.label).toLowerCase() === descriptor.toLowerCase());
+          if (dup) {
+            createdId = dup.id;
+            return base;
+          }
+          const nextId = `mw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          createdId = nextId;
+          const updated = renumberWindowsList([...existing, { id: nextId, label: descriptor }]);
+          return { ...base, mealWindows: updated };
+        });
+        if (createdId) setSelectedMealWindow(createdId);
+      };
+
+      // Ensure a target window exists before logging any item (prevents orphan items on fresh days)
+      const resolveTargetWindow = (base, preferredId) => {
+        const existing = Array.isArray(base.mealWindows) ? base.mealWindows : [];
+        if (preferredId && existing.some(w => w.id === preferredId)) {
+          return { windows: existing, targetId: preferredId };
+        }
+        if (existing.length > 0) {
+          return { windows: existing, targetId: existing[existing.length - 1].id };
+        }
+        const autoDesc = getDefaultWindowNameForHour();
+        const newId = `mw-${Date.now()}`;
+        const created = [{ id: newId, label: `Meal 1 (${autoDesc})` }];
+        setSelectedMealWindow(newId);
+        return { windows: created, targetId: newId };
+      };
+
+      // Strip unused empty windows & renumber active windows sequentially (Meal 1, Meal 2, ...)
+      const handleCleanAndRenumberWindows = () => {
+        updateCurrentDay(base => {
+          const usedIds = new Set((base.items || []).map(i => i.mealWindow));
+          const kept = (base.mealWindows || []).filter(w => usedIds.has(w.id));
+          const renumbered = renumberWindowsList(kept);
+          return { ...base, mealWindows: renumbered };
+        });
+      };
+
+      // Protocol Pause / Trip Mode handlers
+      const handleTogglePauseCurrentDay = () => {
+        updateCurrentDay(base => {
+          const nextPaused = !base.isPaused;
+          const datePrefix = (base.label && base.label.includes('—'))
+            ? base.label.split('—')[0].trim()
+            : calInfo.dateStr;
+          return {
+            ...base,
+            isPaused: nextPaused,
+            label: nextPaused ? `${datePrefix} — Paused / Trip` : `${datePrefix} — Active Fuel`
+          };
+        });
+      };
+
+      const handlePauseMultiDayTrip = () => {
+        const startStr = prompt('Start Day Index for Trip / Pause (e.g. 165 for Dec 24):', String(viewedDayIndex));
+        if (!startStr) return;
+        const endStr = prompt('End Day Index for Trip / Pause (inclusive):', String(Number(startStr) + 3));
+        if (!endStr) return;
+        const sDay = parseInt(startStr, 10);
+        const eDay = parseInt(endStr, 10);
+        if (isNaN(sDay) || isNaN(eDay) || eDay < sDay || eDay - sDay > 60) {
+          alert('Please enter a valid day range (up to 60 days).');
+          return;
+        }
+        setDaysArchive(prev => {
+          const next = { ...prev };
+          for (let d = sDay; d <= eDay; d++) {
+            const c = getCalendarInfoForDay(d);
+            const existing = next[d] || {
+              dayIndex: d,
+              label: `${c.dateStr} — Paused / Trip`,
+              items: [],
+              mealWindows: [],
+              manualKcal: null, manualProtein: null, manualCarbs: null, manualFat: null,
+              bodyMetrics: {},
+              anchors: { waterMl: 0, zeroSodaCans: 0, b12Taken: false, d3Taken: false },
+              tdeeBase: protocolRules.tdeeBaseline || 2450,
+              kineticBurnKcal: 0
+            };
+            next[d] = { ...existing, isPaused: true, label: `${c.dateStr} — Paused / Trip` };
+          }
+          return next;
+        });
+        alert(`Marked Days ${sDay}–${eDay} (${eDay - sDay + 1} days) as Paused / Trip Mode. They will be excluded from 7-day and lifetime averages.`);
       };
 
       const weightTelemetry = useMemo(() => {
@@ -623,79 +834,132 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
       }, [daysArchive, viewedDayIndex, dailyTotals, protocolRules]);
 
       const trailingMetrics = useMemo(() => {
-        const windowDays = [];
-        for (let d = viewedDayIndex - 6; d <= viewedDayIndex; d++) {
+        const activeWindowDays = [];
+        const displayWindowDays = [];
+        // Walk backwards to gather the last 7 ACTIVE (non-paused) logged days
+        for (let d = viewedDayIndex; d >= minDayIndex && activeWindowDays.length < 7; d--) {
           const daySource = d === viewedDayIndex ? currentDayObj : daysArchive[d];
-          if (daySource) {
-            const m = getDayMetrics(daySource);
-            const dTdee = getDayTdee(daySource, protocolRules.tdeeBaseline);
-            const deltaCeiling = Number((m.kcal - protocolRules.nominalCeiling).toFixed(1));
-            const preservedDeficit = Number((m.kcal - dTdee).toFixed(1));
-            const pDelta = Number((m.protein - protocolRules.proteinFloor).toFixed(1));
-            const pPct = Number(((m.protein / protocolRules.proteinFloor) * 100).toFixed(1));
-            const status = pDelta >= 0 ? `Cleared (+${pDelta.toFixed(1)}g)` : pPct >= 90 ? `${pPct}% (Triage)` : `Deficit (${pDelta.toFixed(1)}g)`;
-            const wKg = parseFloat(daySource.bodyMetrics?.weightKg) || null;
-            const cInfo = getCalendarInfoForDay(d);
-            windowDays.push({
-              dayIndex: d,
-              dateStr: cInfo.dateStr,
-              isWednesday: cInfo.isWednesday,
-              label: daySource.label,
-              kcal: m.kcal,
-              protein: m.protein,
-              carbs: m.carbs,
-              fat: m.fat,
-              tdee: dTdee,
-              weightKg: wKg,
-              deltaCeiling,
-              preservedDeficit,
-              pDelta,
-              pPct,
-              status,
-              isCurrent: d === viewedDayIndex
-            });
-          }
+          if (!daySource) continue;
+          const isPaused = Boolean(daySource.isPaused);
+          const m = getDayMetrics(daySource);
+          const dTdee = getDayTdee(daySource, protocolRules.tdeeBaseline);
+          const deltaCeiling = Number((m.kcal - protocolRules.nominalCeiling).toFixed(1));
+          const preservedDeficit = Number((m.kcal - dTdee).toFixed(1));
+          const pDelta = Number((m.protein - protocolRules.proteinFloor).toFixed(1));
+          const pPct = Number(((m.protein / protocolRules.proteinFloor) * 100).toFixed(1));
+          const status = isPaused
+            ? '⏸ Paused (Excluded)'
+            : (pDelta >= 0 ? `Cleared (+${pDelta.toFixed(1)}g)` : pPct >= 90 ? `${pPct}% (Triage)` : `Deficit (${pDelta.toFixed(1)}g)`);
+          const wKg = parseFloat(daySource.bodyMetrics?.weightKg) || null;
+          const cInfo = getCalendarInfoForDay(d);
+          const rowObj = {
+            dayIndex: d,
+            dateStr: cInfo.dateStr,
+            isWednesday: cInfo.isWednesday,
+            label: daySource.label,
+            kcal: m.kcal,
+            protein: m.protein,
+            carbs: m.carbs,
+            fat: m.fat,
+            tdee: dTdee,
+            weightKg: wKg,
+            deltaCeiling,
+            preservedDeficit,
+            pDelta,
+            pPct,
+            status,
+            isPaused,
+            isCurrent: d === viewedDayIndex
+          };
+          displayWindowDays.unshift(rowObj);
+          if (!isPaused) activeWindowDays.unshift(rowObj);
         }
 
-        const count = windowDays.length || 1;
-        const sumKcal = Number(windowDays.reduce((acc, d) => acc + d.kcal, 0).toFixed(1));
+        const count = activeWindowDays.length || 1;
+        const sumKcal = Number(activeWindowDays.reduce((acc, d) => acc + d.kcal, 0).toFixed(1));
         const avgKcal = Number((sumKcal / count).toFixed(2));
-        const sumDeficit = Number(windowDays.reduce((acc, d) => acc + d.preservedDeficit, 0).toFixed(1));
+        const sumDeficit = Number(activeWindowDays.reduce((acc, d) => acc + d.preservedDeficit, 0).toFixed(1));
         const avgWeeklyDeficit = Number((sumDeficit / count).toFixed(2));
 
-        const sumProtein = Number(windowDays.reduce((acc, d) => acc + d.protein, 0).toFixed(1));
+        const sumProtein = Number(activeWindowDays.reduce((acc, d) => acc + d.protein, 0).toFixed(1));
         const avgProtein = Number((sumProtein / count).toFixed(2));
         const weeklyProteinCompliance = Number(((avgProtein / protocolRules.proteinFloor) * 100).toFixed(1));
 
-        const sumCarbs = Number(windowDays.reduce((acc, d) => acc + d.carbs, 0).toFixed(1));
+        const sumCarbs = Number(activeWindowDays.reduce((acc, d) => acc + d.carbs, 0).toFixed(1));
         const avgCarbs = Number((sumCarbs / count).toFixed(2));
 
-        const sumFat = Number(windowDays.reduce((acc, d) => acc + d.fat, 0).toFixed(1));
+        const sumFat = Number(activeWindowDays.reduce((acc, d) => acc + d.fat, 0).toFixed(1));
         const avgFat = Number((sumFat / count).toFixed(2));
 
-        const weighedDays = windowDays.filter(d => d.weightKg !== null && d.weightKg > 0);
+        const weighedDays = displayWindowDays.filter(d => d.weightKg !== null && d.weightKg > 0);
         const avgWeight7d = weighedDays.length > 0
           ? Number((weighedDays.reduce((acc, d) => acc + d.weightKg, 0) / weighedDays.length).toFixed(2))
           : null;
 
         let priorCumulative = protocolRules.baseCumulativeDay97;
+        let totalPausedDays = 0;
         for (let d = 98; d < viewedDayIndex; d++) {
-          if (daysArchive[d]) priorCumulative += getDayMetrics(daysArchive[d]).kcal;
+          if (daysArchive[d]) {
+            if (daysArchive[d].isPaused) {
+              totalPausedDays++;
+            } else {
+              priorCumulative += getDayMetrics(daysArchive[d]).kcal;
+            }
+          }
         }
+        if (currentDayObj.isPaused) totalPausedDays++;
         priorCumulative = Number(priorCumulative.toFixed(1));
-        const lifetimeTotalKcal = Number((priorCumulative + dailyTotals.kcal).toFixed(1));
-        const lifetimeDailyAvg = Number((lifetimeTotalKcal / viewedDayIndex).toFixed(2));
+        const todayAddKcal = currentDayObj.isPaused ? 0 : dailyTotals.kcal;
+        const lifetimeTotalKcal = Number((priorCumulative + todayAddKcal).toFixed(1));
+        const activeLifetimeDays = Math.max(1, viewedDayIndex - totalPausedDays);
+        const lifetimeDailyAvg = Number((lifetimeTotalKcal / activeLifetimeDays).toFixed(2));
 
         return {
-          sevenDayArray: windowDays,
+          sevenDayArray: activeWindowDays,
+          displaySevenDayArray: displayWindowDays,
           sumKcal, avgKcal, avgWeeklyDeficit,
           sumProtein, avgProtein, weeklyProteinCompliance,
           sumCarbs, avgCarbs,
           sumFat, avgFat,
           avgWeight7d, weighedCount: weighedDays.length,
-          priorCumulative, lifetimeTotalKcal, lifetimeDailyAvg
+          priorCumulative, lifetimeTotalKcal, lifetimeDailyAvg,
+          totalPausedDays, activeLifetimeDays
         };
-      }, [daysArchive, viewedDayIndex, currentDayObj, dailyTotals, protocolRules]);
+      }, [daysArchive, viewedDayIndex, currentDayObj, dailyTotals, protocolRules, minDayIndex]);
+
+      // Post-Pause Weight Delta & Metabolic Verdict (active on Resume Day after a Trip/Pause)
+      const pauseRecoveryVerdict = useMemo(() => {
+        if (currentDayObj.isPaused) return null;
+        let pausedCount = 0;
+        let d = viewedDayIndex - 1;
+        while (d >= minDayIndex && daysArchive[d]?.isPaused) {
+          pausedCount++;
+          d--;
+        }
+        if (pausedCount === 0) return null;
+
+        // Find last scale weight on or before day `d` (pre-pause anchor)
+        let preWeight = null;
+        let preDay = null;
+        for (let k = d; k >= minDayIndex; k--) {
+          const w = parseFloat(daysArchive[k]?.bodyMetrics?.weightKg);
+          if (w && w > 0) { preWeight = w; preDay = k; break; }
+        }
+        const postWeight = parseFloat(currentDayObj.bodyMetrics?.weightKg) || null;
+        if (!preWeight) return { pausedCount, preWeight: null, postWeight, needsReturnWeight: true };
+        if (!postWeight) return { pausedCount, preWeight, preDay, postWeight: null, needsReturnWeight: true };
+
+        const deltaKg = Number((postWeight - preWeight).toFixed(2));
+        const impliedDailyKcal = Math.round((deltaKg * 7700) / pausedCount);
+        let verdict = 'Maintenance Equilibrium';
+        let tone = 'sky';
+        if (deltaKg <= -0.2) { verdict = 'Deficit Maintained'; tone = 'emerald'; }
+        else if (deltaKg >= 0.3) { verdict = 'Surplus / Water & Glycogen Load'; tone = 'amber'; }
+
+        return {
+          pausedCount, preWeight, preDay, postWeight, deltaKg, impliedDailyKcal, verdict, tone, needsReturnWeight: false
+        };
+      }, [daysArchive, viewedDayIndex, currentDayObj, minDayIndex]);
 
       // Extrapolator Calculations
       const extrapolatedDbPreview = useMemo(() => {
@@ -791,20 +1055,22 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
       const handleLogCustomNow = (alsoSaveToDb = false) => {
         if (!customEntry.name.trim()) { alert('Enter a food name first.'); return; }
         const suffix = customEntry.targetStorageMode === 'unit' ? ' pc(s)' : (customEntry.targetStorageMode === '100ml' ? 'ml' : 'g');
-        const newItem = {
-          id: `custom-${Date.now()}`,
-          mealWindow: selectedMealWindow,
-          name: customEntry.name.trim(),
-          refUnit: `${extrapolatedDbPreview.nowQty.toFixed(1)}${suffix}`,
-          massG: customEntry.targetStorageMode === 'unit' ? null : extrapolatedDbPreview.nowQty,
-          kcal: extrapolatedDbPreview.nowKcal,
-          protein: extrapolatedDbPreview.nowP,
-          carbs: extrapolatedDbPreview.nowC,
-          fat: extrapolatedDbPreview.nowF,
-          source: customEntry.source || 'SF-400 scale verified'
-        };
-
-        updateCurrentDay(base => ({ ...base, items: [...(base.items || []), newItem] }));
+        updateCurrentDay(base => {
+          const { windows, targetId } = resolveTargetWindow(base, selectedMealWindow);
+          const newItem = {
+            id: `custom-${Date.now()}`,
+            mealWindow: targetId,
+            name: customEntry.name.trim(),
+            refUnit: `${extrapolatedDbPreview.nowQty.toFixed(1)}${suffix}`,
+            massG: customEntry.targetStorageMode === 'unit' ? null : extrapolatedDbPreview.nowQty,
+            kcal: extrapolatedDbPreview.nowKcal,
+            protein: extrapolatedDbPreview.nowP,
+            carbs: extrapolatedDbPreview.nowC,
+            fat: extrapolatedDbPreview.nowF,
+            source: customEntry.source || 'SF-400 scale verified'
+          };
+          return { ...base, mealWindows: windows, items: [...(base.items || []), newItem] };
+        });
         if (alsoSaveToDb) {
           handleSaveCustomToMasterDbOnly();
         } else {
@@ -904,10 +1170,11 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
 
         // Commit all parsed log items together in one batch
         if (newLogItems.length > 0) {
-          updateCurrentDay(base => ({
-            ...base,
-            items: [...(base.items || []), ...newLogItems]
-          }));
+          updateCurrentDay(base => {
+            const { windows, targetId } = resolveTargetWindow(base, selectedMealWindow);
+            const boundItems = newLogItems.map(it => ({ ...it, mealWindow: targetId }));
+            return { ...base, mealWindows: windows, items: [...(base.items || []), ...boundItems] };
+          });
         }
 
         // Commit all new DB rows together with sequential incremental Row IDs
@@ -1003,21 +1270,24 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         if (!selectedDbItem) return;
         const isByUnit = selectedDbItem.mode === 'unit' && inputMode === 'units';
         const parsedVal = parseFloat(inputValue) || 1;
-        const newItem = {
-          id: `log-${Date.now()}`,
-          mealWindow: selectedMealWindow,
-          name: selectedDbItem.name,
-          units: isByUnit ? parsedVal : undefined,
-          isUnit: isByUnit,
-          refUnit: scaledPreview.refLabel,
-          massG: isByUnit ? (selectedDbItem.unitMassG ? Number((parsedVal * selectedDbItem.unitMassG).toFixed(1)) : null) : scaledPreview.effectiveMassG,
-          kcal: scaledPreview.kcal,
-          protein: scaledPreview.protein,
-          carbs: scaledPreview.carbs,
-          fat: scaledPreview.fat,
-          source: `SF-400 scale verified (${selectedDbItem.rowId})`
-        };
-        updateCurrentDay(base => ({ ...base, items: [...(base.items || []), newItem] }));
+        updateCurrentDay(base => {
+          const { windows, targetId } = resolveTargetWindow(base, selectedMealWindow);
+          const newItem = {
+            id: `log-${Date.now()}`,
+            mealWindow: targetId,
+            name: selectedDbItem.name,
+            ...(isByUnit ? { units: parsedVal } : {}),
+            isUnit: isByUnit,
+            refUnit: scaledPreview.refLabel,
+            massG: isByUnit ? (selectedDbItem.unitMassG ? Number((parsedVal * selectedDbItem.unitMassG).toFixed(1)) : null) : scaledPreview.effectiveMassG,
+            kcal: scaledPreview.kcal,
+            protein: scaledPreview.protein,
+            carbs: scaledPreview.carbs,
+            fat: scaledPreview.fat,
+            source: `SF-400 scale verified (${selectedDbItem.rowId})`
+          };
+          return { ...base, mealWindows: windows, items: [...(base.items || []), newItem] };
+        });
         setSelectedDbItem(null);
         setSearchQuery('');
       };
@@ -1130,16 +1400,15 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
 // Reorder meal window up or down (strictly scoped to viewedDayIndex)
       const handleMoveMealWindow = (windowId, direction) => {
         updateCurrentDay(base => {
-          const windows = [...(base.mealWindows || DEFAULT_MEAL_WINDOWS)];
+          const windows = [...(base.mealWindows || [])];
           const idx = windows.findIndex(w => w.id === windowId);
           if (idx === -1) return base;
           const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
           if (targetIdx < 0 || targetIdx >= windows.length) return base;
-          
           const temp = windows[idx];
           windows[idx] = windows[targetIdx];
           windows[targetIdx] = temp;
-          return { ...base, mealWindows: windows };
+          return { ...base, mealWindows: renumberWindowsList(windows) };
         });
       };
 
@@ -1164,10 +1433,10 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         }
         if (!confirm(`Remove empty window "${windowLabel}" from Day ${viewedDayIndex}?`)) return;
         updateCurrentDay(base => {
-          const remainingWindows = (base.mealWindows || DEFAULT_MEAL_WINDOWS).filter(w => w.id !== windowId);
+          const remainingWindows = (base.mealWindows || []).filter(w => w.id !== windowId);
           return {
             ...base,
-            mealWindows: remainingWindows
+            mealWindows: renumberWindowsList(remainingWindows)
           };
         });
         // Safely fallback selectedMealWindow to first available window
@@ -1237,11 +1506,14 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
           return {
             ...item,
             _cachedBaseRates: cachedRates,
-            id: `unpacked-${Date.now()}-${idx}`,
-            mealWindow: selectedMealWindow
+            id: `unpacked-${Date.now()}-${idx}`
           };
         });
-        updateCurrentDay(base => ({ ...base, items: [...(base.items || []), ...unpackedItems] }));
+        updateCurrentDay(base => {
+          const { windows, targetId } = resolveTargetWindow(base, selectedMealWindow);
+          const bound = unpackedItems.map(it => ({ ...it, mealWindow: targetId }));
+          return { ...base, mealWindows: windows, items: [...(base.items || []), ...bound] };
+        });
       };
 
       const handleDeleteMasterDbRow = (rowObj) => {
@@ -1468,6 +1740,140 @@ ${trailingRows}
                   ◀ <span className="hidden sm:inline">D{viewedDayIndex - 1}</span>
                 </button>
 
+                {/* Calendar Jump Trigger & Popover */}
+                <div className="relative shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!showCalendarPopover) {
+                        const info = getCalendarInfoForDay(viewedDayIndex);
+                        setCalViewMonth({ year: info.year, month: info.month });
+                      }
+                      setShowCalendarPopover(!showCalendarPopover);
+                      setShowHeaderMenu(false);
+                    }}
+                    className="px-2 py-1 rounded text-xs font-mono font-bold bg-slate-900 hover:bg-slate-800 text-amber-300 border border-slate-700 cursor-pointer flex items-center gap-1"
+                    title="Open Calendar Day Jump"
+                  >
+                    <span>📅</span>
+                    <span>D{viewedDayIndex}</span>
+                    <span className="text-[9px] text-slate-400">▾</span>
+                  </button>
+
+                  {showCalendarPopover && (() => {
+                    const { year, month } = calViewMonth;
+                    const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+                    const firstWeekday = new Date(year, month, 1).getDay();
+                    const daysInMonth = new Date(year, month + 1, 0).getDate();
+                    const cells = [];
+                    for (let i = 0; i < firstWeekday; i++) cells.push(null);
+                    for (let d = 1; d <= daysInMonth; d++) cells.push(d);
+
+                    return (
+                      <div className="absolute left-0 mt-1.5 w-72 sm:w-80 bg-slate-950 border border-slate-700 rounded-xl shadow-2xl p-3 z-50 text-xs space-y-2.5">
+                        <div className="flex items-center justify-between gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setCalViewMonth(m => m.month === 0 ? { year: m.year - 1, month: 11 } : { year: m.year, month: m.month - 1 })}
+                            className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 cursor-pointer"
+                          >
+                            ◀
+                          </button>
+                          <span className="font-bold text-white font-mono text-xs">{monthNames[month]} {year}</span>
+                          <button
+                            type="button"
+                            onClick={() => setCalViewMonth(m => m.month === 11 ? { year: m.year + 1, month: 0 } : { year: m.year, month: m.month + 1 })}
+                            className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 cursor-pointer"
+                          >
+                            ▶
+                          </button>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setViewedDayIndex(calendarTodayIndex);
+                              setShowCalendarPopover(false);
+                            }}
+                            className="flex-1 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 font-mono text-[11px] font-bold cursor-pointer"
+                          >
+                            ⚡ Jump to Today (D{calendarTodayIndex})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowCalendarPopover(false)}
+                            className="px-2 py-1 rounded bg-slate-900 text-slate-400 hover:text-white border border-slate-700 cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-7 gap-1 text-center font-mono text-[10px] text-slate-500">
+                          {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map(w => <div key={w}>{w}</div>)}
+                        </div>
+
+                        <div className="grid grid-cols-7 gap-1">
+                          {cells.map((dayNum, idx) => {
+                            if (!dayNum) return <div key={`empty-${idx}`} />;
+                            const dIdx = getDayIndexForDate(year, month, dayNum);
+                            const rec = daysArchive[dIdx];
+                            const m = rec ? getDayMetrics(rec) : null;
+                            const hasKcal = m && m.kcal > 0;
+                            const isPaused = Boolean(rec?.isPaused);
+                            const isViewed = dIdx === viewedDayIndex;
+                            const isToday = dIdx === calendarTodayIndex;
+                            const disabled = dIdx < minDayIndex;
+
+                            return (
+                              <button
+                                key={dayNum}
+                                type="button"
+                                disabled={disabled}
+                                onClick={() => {
+                                  setViewedDayIndex(dIdx);
+                                  setShowCalendarPopover(false);
+                                }}
+                                className={`p-1 rounded border text-center flex flex-col items-center justify-center transition ${
+                                  disabled
+                                    ? 'bg-slate-950 border-slate-900 text-slate-700 cursor-not-allowed'
+                                    : isViewed
+                                    ? 'bg-emerald-500/25 border-emerald-400 text-white font-bold cursor-pointer'
+                                    : isToday
+                                    ? 'bg-sky-500/20 border-sky-400/70 text-sky-200 cursor-pointer'
+                                    : isPaused
+                                    ? 'bg-amber-950/50 border-amber-600/40 text-amber-300 cursor-pointer hover:bg-amber-900/40'
+                                    : hasKcal
+                                    ? 'bg-slate-900 border-slate-700 text-slate-200 cursor-pointer hover:border-emerald-500/50'
+                                    : 'bg-slate-950 border-slate-800/70 text-slate-500 cursor-pointer hover:text-slate-300'
+                                }`}
+                                title={`Day ${dIdx} — ${isPaused ? 'Paused / Trip' : hasKcal ? `${m.kcal.toFixed(0)} kcal` : 'No log'}`}
+                              >
+                                <span className="text-[11px] leading-tight">{dayNum}</span>
+                                <span className="text-[8px] font-mono leading-tight text-slate-400">
+                                  {isPaused ? '⏸' : hasKcal ? `${Math.round(m.kcal)}` : `D${dIdx}`}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* 1-Click Today Pill (visible whenever not viewing Today) */}
+                {viewedDayIndex !== calendarTodayIndex && (
+                  <button
+                    type="button"
+                    onClick={() => setViewedDayIndex(calendarTodayIndex)}
+                    className="px-2 py-1 rounded text-[11px] font-mono font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 shrink-0 cursor-pointer"
+                    title={`Jump to Today (Day ${calendarTodayIndex})`}
+                  >
+                    Today
+                  </button>
+                )}
+
                 {/* Center: Maximized Title / Date Input */}
                 <input
                   type="text"
@@ -1565,6 +1971,29 @@ ${trailingRows}
                             <span className="text-[10px] text-slate-500 font-sans">Local → Cloud</span>
                           </button>
                         )}
+                      </div>
+
+                      {/* Protocol Pause / Trip Mode */}
+                      <div className="border-t border-slate-800 pt-1.5 space-y-1">
+                        <div className="px-1 text-[10px] font-mono uppercase text-slate-400">✈ Trip / Pause Mode</div>
+                        <button
+                          type="button"
+                          onClick={() => { handleTogglePauseCurrentDay(); setShowHeaderMenu(false); }}
+                          className={`w-full text-left px-2 py-1 rounded font-mono text-[11px] cursor-pointer ${
+                            currentDayObj.isPaused
+                              ? 'bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300'
+                              : 'bg-amber-600/20 hover:bg-amber-600/30 text-amber-300'
+                          }`}
+                        >
+                          {currentDayObj.isPaused ? `▶ Resume Day ${viewedDayIndex}` : `⏸ Pause Day ${viewedDayIndex} (Trip)`}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { handlePauseMultiDayTrip(); setShowHeaderMenu(false); }}
+                          className="w-full text-left px-2 py-1 rounded hover:bg-slate-800 text-amber-200 font-mono text-[11px] cursor-pointer"
+                        >
+                          📅 Pause Multi-Day Range...
+                        </button>
                       </div>
 
                       {/* Backup & Restore */}
@@ -1734,6 +2163,62 @@ ${trailingRows}
             {/* TAB 1: DASHBOARD ONLY METRICS */}
             {activeTab === 'dashboard' && (
               <div className="space-y-4 animate-in fade-in duration-300">
+                {/* ACTIVE PAUSED / TRIP MODE BANNER */}
+                {currentDayObj.isPaused && (
+                  <div className="bg-amber-950/40 border border-amber-500/40 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div>
+                      <div className="font-bold text-amber-300 font-mono uppercase">
+                        ⏸ Protocol Paused — Day {viewedDayIndex} (Trip / Unweighed Break)
+                      </div>
+                      <p className="text-slate-300 mt-0.5">
+                        Excluded from Trailing 7-Day &amp; Lifetime calorie/protein averages so unweighed travel meals don't corrupt your data. You can still log morning scale weight if available.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleTogglePauseCurrentDay}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold font-mono text-xs cursor-pointer shrink-0"
+                    >
+                      ▶ Resume Logging Today
+                    </button>
+                  </div>
+                )}
+
+                {/* POST-PAUSE WEIGHT DELTA & METABOLIC VERDICT CARD */}
+                {pauseRecoveryVerdict && (
+                  <div className={`rounded-xl p-3.5 border text-xs flex flex-wrap items-center justify-between gap-3 ${
+                    pauseRecoveryVerdict.needsReturnWeight
+                      ? 'bg-indigo-950/40 border-indigo-500/40'
+                      : pauseRecoveryVerdict.tone === 'emerald'
+                      ? 'bg-emerald-950/40 border-emerald-500/40'
+                      : pauseRecoveryVerdict.tone === 'amber'
+                      ? 'bg-amber-950/40 border-amber-500/40'
+                      : 'bg-sky-950/40 border-sky-500/40'
+                  }`}>
+                    <div className="space-y-0.5">
+                      <div className="font-bold font-mono uppercase text-white flex items-center gap-2">
+                        <span>✈ Post-Trip Re-Entry ({pauseRecoveryVerdict.pausedCount} Paused Day{pauseRecoveryVerdict.pausedCount > 1 ? 's' : ''})</span>
+                        {!pauseRecoveryVerdict.needsReturnWeight && (
+                          <span className={`px-2 py-0.5 rounded text-[10px] ${
+                            pauseRecoveryVerdict.tone === 'emerald' ? 'bg-emerald-500/25 text-emerald-200' :
+                            pauseRecoveryVerdict.tone === 'amber' ? 'bg-amber-500/25 text-amber-200' : 'bg-sky-500/25 text-sky-200'
+                          }`}>
+                            {pauseRecoveryVerdict.verdict}
+                          </span>
+                        )}
+                      </div>
+                      {pauseRecoveryVerdict.needsReturnWeight ? (
+                        <p className="text-slate-300">
+                          Welcome back! Log your morning scale weight in the <strong>Scale Wt</strong> card below to calculate your post-trip metabolic verdict{pauseRecoveryVerdict.preWeight ? ` vs. pre-trip anchor (${pauseRecoveryVerdict.preWeight} kg on D${pauseRecoveryVerdict.preDay})` : ''}.
+                        </p>
+                      ) : (
+                        <p className="text-slate-200 font-mono text-[11px]">
+                          Pre-Trip (D{pauseRecoveryVerdict.preDay}): <strong>{pauseRecoveryVerdict.preWeight} kg</strong> → Return (D{viewedDayIndex}): <strong>{pauseRecoveryVerdict.postWeight} kg</strong> | Delta: <strong className={pauseRecoveryVerdict.deltaKg <= 0 ? 'text-emerald-300' : 'text-amber-300'}>{pauseRecoveryVerdict.deltaKg > 0 ? `+${pauseRecoveryVerdict.deltaKg}` : pauseRecoveryVerdict.deltaKg} kg</strong> (~{pauseRecoveryVerdict.impliedDailyKcal > 0 ? `+${pauseRecoveryVerdict.impliedDailyKcal}` : pauseRecoveryVerdict.impliedDailyKcal} kcal/day implied balance)
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
                 {/* 2. SIX TELEMETRY CARDS */}
                 <section className="grid grid-cols-2 lg:grid-cols-6 gap-3">
               {/* Daily Energy */}
@@ -2008,8 +2493,10 @@ ${trailingRows}
                 const dbSoya = masterDb.find(d => d.stapleTag === 'soya') || { name: 'Soya Chunks (Dry Granules/Chunks)', kcal: 316, protein: 52.9, carbs: 31.7, fat: 0.9, mode: '100g', baseQty: 100 };
                 const dbSattu = masterDb.find(d => d.stapleTag === 'sattu') || { name: 'Rajdhani Chana Sattu', kcal: 411, protein: 23.0, carbs: 61.8, fat: 7.7, mode: '100g', baseQty: 100 };
                 const dbCheese = getResolvedStaple('cheese', variantPools.cheese, ['dlecta', 'mother dairy cheese']) || { name: 'Dlecta Processed Cheese Slice', kcal: 56, protein: 3.3, carbs: 0.8, fat: 4.4, mode: 'unit', baseQty: 1, unitMassG: 20 };
-                const dbButter = masterDb.find(d => (d.name || '').toLowerCase().includes('butter') && !(d.name || '').toLowerCase().includes('bhaji')) || { name: 'Amul Butter', kcal: 72, protein: 0.1, carbs: 0.1, fat: 8.0, mode: '100g', baseQty: 10 };
+                const dbButter = masterDb.find(d => (d.name || '').toLowerCase().includes('butter') && !(d.name || '').toLowerCase().includes('bhaji')) || { name: 'Amul Butter / Pure Dairy Butter', kcal: 720, protein: 1.0, carbs: 0, fat: 80.0, mode: '100g', baseQty: 100 };
+                const dbSugar = masterDb.find(d => (d.rowId || '').toUpperCase() === 'PC-02' || (d.name || '').toLowerCase().includes('crystal table sugar')) || { name: 'Crystal Table Sugar', kcal: 400, protein: 0, carbs: 100, fat: 0, mode: '100g', baseQty: 100 };
                 const dbFruit = getResolvedStaple('fruit', variantPools.fruit, ['banana', 'papaya', 'guava']) || { name: 'Fresh Banana (Peeled)', kcal: 89, protein: 1.1, carbs: 22.8, fat: 0.3, mode: '100g', baseQty: 100 };
+                const isRotiParatha = (dbRoti.name || '').toLowerCase().includes('paratha');
 
                 const cards = [];
 
@@ -2043,7 +2530,7 @@ ${trailingRows}
                   });
                 };
 
-                // 1. Traditional Cooked Thali (Carb-Aware Roti Trimming)
+                // 1. Traditional Cooked Thali (Plain Roti + Dal/Sabzi — NEVER paired with Milk)
                 if (pantryStock.roti && (pantryStock.dal || pantryStock.sabzi)) {
                   let items = [];
                   let kLeft = remK;
@@ -2073,7 +2560,17 @@ ${trailingRows}
                   pushCard('thali', 'Traditional Cooked Thali', tightCarbs ? 'Carb-trimmed 1-roti plate with targeted protein bridge' : 'Cooked grain & pulse base with targeted protein bridge', items);
                 }
 
-                // 2. Quick Tiffin / Savoury Breakfast Plate
+                // 2. Stuffed Paratha + Chai Pairing (ONLY when Roti variant is a Paratha and Milk is stocked)
+                if (pantryStock.roti && isRotiParatha && pantryStock.milk && remK >= 220) {
+                  const items = [
+                    { food: dbRoti, qty: 75, isUnits: false },
+                    { food: dbMilk, qty: 160, isUnits: false },
+                    { food: dbSugar, qty: 6, isUnits: false }
+                  ];
+                  pushCard('paratha_chai', `Paratha & Chai (${dbRoti.name})`, 'Stuffed paratha paired with homemade milk chai', items);
+                }
+
+                // 3. Quick Tiffin / Savoury Breakfast Plate (standalone, or paired with Dahi or Chai)
                 if (pantryStock.breakfast) {
                   let items = [];
                   let kLeft = remK;
@@ -2091,31 +2588,53 @@ ${trailingRows}
 
                   if (pantryStock.dahi && kLeft >= 55) {
                     items.push({ food: dbDahi, qty: 100, isUnits: false });
-                  } else if (pantryStock.milk && kLeft >= 75) {
+                  } else if (pantryStock.milk && kLeft >= 95) {
                     items.push({ food: dbMilk, qty: 150, isUnits: false });
+                    items.push({ food: dbSugar, qty: 6, isUnits: false });
                   }
-                  pushCard('breakfast', `Tiffin Plate (${dbBreakfast.name})`, 'Light cooked tiffin portion paired with dairy', items);
+                  pushCard('breakfast', `Tiffin Plate (${dbBreakfast.name})`, 'Light cooked tiffin portion (standalone or with dahi/chai)', items);
                 }
 
-                // 3. High-Protein Sattu Ghol
-                if (pantryStock.sattu && (pantryStock.dahi || pantryStock.milk)) {
+                // 4. Chana Sattu Ghol (STANDALONE with water & spices; attaches Dahi ONLY if checked; NEVER Milk)
+                if (pantryStock.sattu) {
                   let items = [];
                   let kLeft = remK;
                   const pPerG = (dbSattu.protein || 23) / (dbSattu.baseQty || 100);
-                  const sattuG = Math.min(45, Math.max(20, Math.round((remP * 0.55 / pPerG) / 5) * 5));
+                  const sattuG = Math.min(40, Math.max(20, Math.round((Math.max(10, remP) * 0.5 / pPerG) / 5) * 5));
                   items.push({ food: dbSattu, qty: sattuG, isUnits: false });
                   kLeft -= getItemMacros(dbSattu, sattuG).kcal;
 
                   if (pantryStock.dahi && kLeft >= 55) {
-                    const dahiG = kLeft >= 120 ? 150 : 100;
+                    const dahiG = kLeft >= 120 ? 125 : 100;
                     items.push({ food: dbDahi, qty: dahiG, isUnits: false });
-                  } else if (pantryStock.milk && kLeft >= 85) {
-                    items.push({ food: dbMilk, qty: 180, isUnits: false });
                   }
-                  pushCard('sattu', 'Sattu High-Protein Ghol', 'Rapid satiety bridge covering remaining floor gap', items);
+                  pushCard(
+                    'sattu',
+                    pantryStock.dahi ? 'Sattu & Dahi High-Protein Bowl' : 'Chana Sattu Ghol (Water & Spices)',
+                    pantryStock.dahi ? 'Roasted chana sattu paired with probiotic dahi' : 'Standalone mineral sattu drink (zero milk)',
+                    items
+                  );
                 }
 
-                // 4. Raw / Custom Paneer Plate (Fat-Band Aware)
+                // 5. Lean Soya Chunks (STANDALONE pan-toasted; attaches Dahi ONLY if checked; NEVER Milk)
+                if (pantryStock.soya) {
+                  let items = [];
+                  const pPerG = (dbSoya.protein || 52.9) / (dbSoya.baseQty || 100);
+                  const targetSoya = Math.min(45, Math.max(25, Math.round((Math.max(15, remP) / pPerG) / 5) * 5));
+                  items.push({ food: dbSoya, qty: targetSoya, isUnits: false });
+
+                  if (pantryStock.dahi) {
+                    items.push({ food: dbDahi, qty: 100, isUnits: false });
+                  }
+                  pushCard(
+                    'soya',
+                    pantryStock.dahi ? 'Pan-Toasted Soya & Dahi Bowl' : 'Pan-Toasted Soya Chunks (Solo)',
+                    'Max lean protein density (<2g fat) to lock protein floor cleanly',
+                    items
+                  );
+                }
+
+                // 6. Raw / Custom Paneer Plate (Fat-Band Aware — NEVER paired with Milk)
                 if (pantryStock.paneer) {
                   let items = [];
                   let kLeft = remK;
@@ -2123,7 +2642,7 @@ ${trailingRows}
                   const kPerG = (dbPaneer.kcal || 265) / (dbPaneer.baseQty || 100);
                   const fPerG = (dbPaneer.fat || 20.8) / (dbPaneer.baseQty || 100);
 
-                  let targetG = Math.min(120, Math.max(50, Math.round((remP / pPerG) / 10) * 10));
+                  let targetG = Math.min(120, Math.max(50, Math.round((Math.max(12, remP) / pPerG) / 10) * 10));
                   if (remF40 > 0 && fPerG > 0.12) {
                     const leanWinCap = Math.floor(remF40 / fPerG / 10) * 10;
                     if (leanWinCap >= 40) targetG = Math.min(targetG, leanWinCap);
@@ -2148,60 +2667,61 @@ ${trailingRows}
                   }
                 }
 
-                // 5. Lean Soya Chunks + Dairy
-                if (pantryStock.soya && (pantryStock.dahi || pantryStock.milk)) {
-                  let items = [];
-                  const pPerG = (dbSoya.protein || 52.9) / (dbSoya.baseQty || 100);
-                  const targetSoya = Math.min(45, Math.max(25, Math.round((remP / pPerG) / 5) * 5));
-                  items.push({ food: dbSoya, qty: targetSoya, isUnits: false });
-
-                  if (pantryStock.dahi) {
-                    items.push({ food: dbDahi, qty: 100, isUnits: false });
-                  } else if (pantryStock.milk) {
-                    items.push({ food: dbMilk, qty: 180, isUnits: false });
-                  }
-                  pushCard('soya', 'Pan-Toasted Soya Bowl', 'Max lean protein density (<2g fat) to lock floor cleanly', items);
-                }
-
-                // 6. Warm Milk & Rusk Light Bridge
-                if (pantryStock.milk && pantryStock.rusk) {
-                  let items = [];
-                  let kLeft = remK;
-                  const milkMl = kLeft >= 220 ? 180 : 150;
-                  items.push({ food: dbMilk, qty: milkMl, isUnits: false });
-                  kLeft -= getItemMacros(dbMilk, milkMl, false).kcal;
-
-                  const ruskKcal = dbRusk.mode === 'unit' ? (dbRusk.kcal || 42) : ((dbRusk.kcal || 420) * ((dbRusk.unitMassG || 10) / 100));
-                  const fitRusks = Math.max(1, Math.min(3, Math.floor(Math.min(kLeft, Math.max(20, remC200) * 4) / ruskKcal)));
-                  items.push({ food: dbRusk, qty: fitRusks, isUnits: true });
-                  pushCard('rusk_milk', 'Warm Milk & Rusk Bridge', 'Light evening/night beverage pairing within carb runway', items);
-                }
-
-                // 7. Toast, Cheese & Dairy Bridge
-                if (pantryStock.bread && (pantryStock.cheese || pantryStock.paneer || pantryStock.milk)) {
+                // 7. Standalone Bread + Butter / Cheese / Paneer Toast (Works WITHOUT Milk!)
+                if (pantryStock.bread && (pantryStock.butter || pantryStock.cheese || pantryStock.paneer)) {
                   let items = [];
                   let kLeft = remK;
                   const slices = remC190 < 25 ? 1 : 2;
                   items.push({ food: dbBread, qty: slices, isUnits: true });
                   kLeft -= getItemMacros(dbBread, slices, true).kcal;
 
+                  let toastLabel = 'Toast';
                   if (pantryStock.cheese && kLeft >= 55) {
                     items.push({ food: dbCheese, qty: 1, isUnits: true });
                     kLeft -= getItemMacros(dbCheese, 1, true).kcal;
+                    toastLabel = 'Grilled Cheese Toast';
                   }
-                  if (pantryStock.butter && kLeft >= 60 && remF40 >= 6) {
-                    items.push({ food: dbButter, qty: 7, isUnits: false });
-                    kLeft -= getItemMacros(dbButter, 7).kcal;
+                  if (pantryStock.butter && kLeft >= 50) {
+                    items.push({ food: dbButter, qty: 8, isUnits: false });
+                    kLeft -= getItemMacros(dbButter, 8).kcal;
+                    toastLabel = pantryStock.cheese ? 'Buttered Cheese Toast' : 'Buttered Bread Toast';
                   }
-                  if (pantryStock.milk && kLeft >= 85) {
-                    items.push({ food: dbMilk, qty: 180, isUnits: false });
-                  } else if (pantryStock.paneer && kLeft >= 110) {
+                  if (!pantryStock.cheese && !pantryStock.butter && pantryStock.paneer && kLeft >= 90) {
                     items.push({ food: dbPaneer, qty: 50, isUnits: false });
+                    toastLabel = 'Paneer Sandwich Toast';
                   }
-                  pushCard('toast', 'Cheese Toast & Protein Bridge', 'Warm comfort carbs backed by dairy protein and calcium', items);
+                  pushCard('toast', toastLabel, 'Standalone bread pairing — edit slices or spread grams inline', items);
                 }
 
-                // 8. Standalone Dahi / Curd Bowl
+                // 8. Chai / Milk + Bread Pairing
+                if (pantryStock.milk && pantryStock.bread && remK >= 160) {
+                  const slices = remC190 < 25 ? 1 : 2;
+                  const items = [
+                    { food: dbMilk, qty: 160, isUnits: false },
+                    { food: dbSugar, qty: 6, isUnits: false },
+                    { food: dbBread, qty: slices, isUnits: true }
+                  ];
+                  if (pantryStock.cheese) items.push({ food: dbCheese, qty: 1, isUnits: true });
+                  else if (pantryStock.butter) items.push({ food: dbButter, qty: 7, isUnits: false });
+                  pushCard('milk_bread', 'Chai / Coffee & Toast Bridge', 'Milk chai/coffee paired with bread (set sugar to 0g for plain milk)', items);
+                }
+
+                // 9. Chai / Milk + Rusk Bridge
+                if (pantryStock.milk && pantryStock.rusk) {
+                  let items = [];
+                  let kLeft = remK;
+                  const milkMl = kLeft >= 220 ? 160 : 140;
+                  items.push({ food: dbMilk, qty: milkMl, isUnits: false });
+                  items.push({ food: dbSugar, qty: 6, isUnits: false });
+                  kLeft -= (getItemMacros(dbMilk, milkMl, false).kcal + 24);
+
+                  const ruskKcal = dbRusk.mode === 'unit' ? (dbRusk.kcal || 42) : ((dbRusk.kcal || 420) * ((dbRusk.unitMassG || 10) / 100));
+                  const fitRusks = Math.max(1, Math.min(3, Math.floor(Math.min(Math.max(45, kLeft), Math.max(20, remC200) * 4) / ruskKcal)));
+                  items.push({ food: dbRusk, qty: fitRusks, isUnits: true });
+                  pushCard('rusk_milk', 'Chai / Milk & Rusk Bridge', 'Classic evening chai & rusk pairing (set sugar to 0g if unsweetened)', items);
+                }
+
+                // 10. Standalone Dahi / Curd Bowl
                 if (pantryStock.dahi && remK >= 55) {
                   const dahiG = remK >= 120 ? 150 : 100;
                   pushCard('solo_dahi', `Plain Dahi Bowl (${dbDahi.name})`, 'Light probiotic dairy bowl for clean satiety', [
@@ -2209,15 +2729,16 @@ ${trailingRows}
                   ]);
                 }
 
-                // 9. Standalone Warm Milk Glass
+                // 11. Standalone Warm Milk / Chai Base
                 if (pantryStock.milk && remK >= 70) {
-                  const milkMl = remK >= 150 ? 200 : 150;
-                  pushCard('solo_milk', `Warm Milk Glass (${dbMilk.name})`, 'Simple evening/night casein & calcium bridge', [
-                    { food: dbMilk, qty: milkMl, isUnits: false }
+                  const milkMl = remK >= 150 ? 180 : 150;
+                  pushCard('solo_milk', `Milk / Chai Base (${dbMilk.name})`, 'Standalone milk glass or base for homemade chai/coffee', [
+                    { food: dbMilk, qty: milkMl, isUnits: false },
+                    { food: dbSugar, qty: 6, isUnits: false }
                   ]);
                 }
 
-                // 10. Standalone Fresh Fruit Bowl
+                // 12. Standalone Fresh Fruit Bowl
                 if (pantryStock.fruit && remK >= 40) {
                   const kPerG = (dbFruit.kcal || 68) / (dbFruit.baseQty || 100);
                   const cPerG = (dbFruit.carbs || 15) / (dbFruit.baseQty || 100);
@@ -2229,7 +2750,7 @@ ${trailingRows}
                   ]);
                 }
 
-                // 11. Fruit + Dairy Pairing Bowl
+                // 13. Fruit + Dairy Pairing Bowl
                 if (pantryStock.fruit && (pantryStock.dahi || pantryStock.milk) && remK >= 110) {
                   const items = [{ food: dbFruit, qty: 100, isUnits: false }];
                   if (pantryStock.dahi) {
@@ -2241,29 +2762,33 @@ ${trailingRows}
                 }
 
                 const logMealOption = (itemsList) => {
-                  const targetWin = suggestTargetWindow || selectedMealWindow || 'Meal 7';
-                  const newLogItems = itemsList.map((it, idx) => {
-                    const isUnit = it.isUnits || it.food.mode === 'unit';
+                  const validItems = itemsList.filter(it => Number(it.qty) > 0);
+                  if (validItems.length === 0) return;
+                  updateCurrentDay(base => {
+                    const { windows, targetId } = resolveTargetWindow(base, suggestTargetWindow || selectedMealWindow);
+                    const newLogItems = validItems.map((it, idx) => {
+                      const isUnit = Boolean(it.isUnits || it.food.mode === 'unit');
+                      return {
+                        id: `suggest-${Date.now()}-${idx}`,
+                        mealWindow: targetId,
+                        name: it.food.name,
+                        refUnit: it.portionStr,
+                        massG: isUnit ? (it.food.unitMassG ? Number((it.qty * it.food.unitMassG).toFixed(1)) : null) : it.qty,
+                        ...(isUnit ? { units: it.qty } : {}),
+                        isUnit: isUnit,
+                        kcal: it.kcal,
+                        protein: it.p,
+                        carbs: it.c,
+                        fat: it.f,
+                        source: 'Auto-Plate Suggestion'
+                      };
+                    });
                     return {
-                      id: `suggest-${Date.now()}-${idx}`,
-                      mealWindow: targetWin,
-                      name: it.food.name,
-                      refUnit: it.portionStr,
-                      massG: isUnit ? (it.food.unitMassG ? Number((it.qty * it.food.unitMassG).toFixed(1)) : null) : it.qty,
-                      units: isUnit ? it.qty : undefined,
-                      isUnit: isUnit,
-                      kcal: it.kcal,
-                      protein: it.p,
-                      carbs: it.c,
-                      fat: it.f,
-                      source: 'Auto-Plate Suggestion'
+                      ...base,
+                      mealWindows: windows,
+                      items: [...(base.items || []), ...newLogItems]
                     };
                   });
-
-                  updateCurrentDay(base => ({
-                    ...base,
-                    items: [...(base.items || []), ...newLogItems]
-                  }));
                 };
 
                 return (
@@ -2549,31 +3074,58 @@ ${trailingRows}
                 {activeTab === 'studio' && (
                   <div className="lg:col-span-5 space-y-4 animate-in slide-in-from-left-4 duration-300">
 {/* MASTER MEAL WINDOW SELECTOR (Global for all 4 logging tools) */}
-                  <div className="bg-slate-900 border border-emerald-500/40 rounded-xl p-3 space-y-2">
-                    <div className="flex items-center justify-between">
+                  <div className="bg-slate-900 border border-emerald-500/40 rounded-xl p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-1.5 flex-wrap">
                       <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-400 font-bold">
-                        Target Logging Window
+                        Target Logging Window ({activeMealWindows.length} Active)
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          // Find highest existing Meal number to avoid ID collisions
-                          const existingNums = activeMealWindows.map(w => {
-                            const match = w.id.match(/\d+/);
-                            return match ? parseInt(match[0], 10) : 0;
-                          });
-                          const nextNum = (existingNums.length > 0 ? Math.max(...existingNums) : 0) + 1;
-                          const sfx = prompt(`Label for Meal ${nextNum}:`, 'Street Refuel');
-                          if (sfx === null) return;
-                          const id = `Meal ${nextNum}`;
-                          const label = sfx.trim() ? `Meal ${nextNum} (${sfx.trim()})` : id;
-                          updateCurrentDay(b => ({ ...b, mealWindows: [...activeMealWindows, { id, label }] }));
-                          setTimeout(() => setSelectedMealWindow(id), 50);
-                        }}
-                        className="text-[10px] font-mono px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 hover:bg-sky-500/25 cursor-pointer"
-                      >
-                        + New Window
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        {activeMealWindows.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleCleanAndRenumberWindows}
+                            className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 cursor-pointer"
+                            title="Remove empty unused windows and renumber sequentially (Meal 1, Meal 2...)"
+                          >
+                            ✨ Clean &amp; Renumber
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const sfx = prompt('Custom meal window name (e.g. Post-Workout, Brunch):', 'Custom Meal');
+                            if (!sfx || !sfx.trim()) return;
+                            handleQuickAddMealWindow(sfx.trim());
+                          }}
+                          className="text-[10px] font-mono px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 hover:bg-sky-500/25 cursor-pointer"
+                        >
+                          + Custom
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 1-Tap Quick-Add Meal Window Chips (Auto-Numbered Meal 1, Meal 2...) */}
+                    <div className="flex flex-wrap gap-1">
+                      {QUICK_MEAL_PRESETS.map(presetLabel => {
+                        const existingWin = activeMealWindows.find(w => extractWindowDescriptor(w.label).toLowerCase() === presetLabel.toLowerCase());
+                        const isSelected = existingWin && existingWin.id === selectedMealWindow;
+                        return (
+                          <button
+                            key={presetLabel}
+                            type="button"
+                            onClick={() => handleQuickAddMealWindow(presetLabel)}
+                            className={`px-2 py-0.5 rounded text-[10px] font-mono border cursor-pointer transition ${
+                              isSelected
+                                ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400 font-bold'
+                                : existingWin
+                                ? 'bg-slate-800 text-slate-200 border-slate-600 hover:border-emerald-500/50'
+                                : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-emerald-300 hover:border-emerald-500/40'
+                            }`}
+                          >
+                            {existingWin ? `✓ ${presetLabel}` : `+ ${presetLabel}`}
+                          </button>
+                        );
+                      })}
                     </div>
 
                     <div className="flex items-center gap-1.5">
@@ -2582,7 +3134,11 @@ ${trailingRows}
                         onChange={(e) => setSelectedMealWindow(e.target.value)}
                         className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-medium focus:border-emerald-500 focus:outline-none truncate"
                       >
-                        {activeMealWindows.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                        {activeMealWindows.length === 0 ? (
+                          <option value="">Tap a meal chip above to start Meal 1...</option>
+                        ) : (
+                          activeMealWindows.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)
+                        )}
                       </select>
                       
                       <div className="flex items-center bg-slate-950 border border-slate-700 rounded-lg p-0.5 shrink-0">
@@ -3069,6 +3625,16 @@ ${trailingRows}
         Adjust <strong>Grams / Portions</strong> directly in the table to scale values on the fly.
       </p>
     </div>
+    {activeMealWindows.length > 0 && (
+      <button
+        type="button"
+        onClick={handleCleanAndRenumberWindows}
+        className="text-[10px] font-mono px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 cursor-pointer"
+        title="Strip empty meal windows and renumber active meals sequentially (Meal 1, Meal 2...)"
+      >
+        ✨ Renumber Meals
+      </button>
+    )}
   </div>
 
   <div className="overflow-x-auto">
@@ -3245,11 +3811,11 @@ ${trailingRows}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60">
-                    {trailingMetrics.sevenDayArray.map((d) => (
+                    {(trailingMetrics.displaySevenDayArray || trailingMetrics.sevenDayArray).map((d) => (
                       <tr
                         key={d.dayIndex}
                         onClick={() => setViewedDayIndex(d.dayIndex)}
-                        className={`cursor-pointer transition ${d.isCurrent ? 'bg-emerald-500/15 font-bold' : 'hover:bg-slate-800/50'}`}
+                        className={`cursor-pointer transition ${d.isPaused ? 'bg-amber-950/30 text-amber-300/80 italic' : d.isCurrent ? 'bg-emerald-500/15 font-bold' : 'hover:bg-slate-800/50'}`}
                       >
                         <td className="py-2.5 px-2.5 text-emerald-300 underline decoration-dotted whitespace-nowrap">Day {d.dayIndex}</td>
                         <td className="py-2.5 px-2.5 text-slate-400 whitespace-nowrap">{d.dateStr} {d.isWednesday ? '★' : ''}</td>
