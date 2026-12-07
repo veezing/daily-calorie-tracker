@@ -1,7 +1,7 @@
 /* ============================================================================
-   SF-400 Protocol Ledger v6.2 — Modular Core Engine (engines.js)
+   SF-400 Protocol Ledger v6.3 — Modular Core Engine (engines.js)
    Pure logic & data rules: Taxonomies, Calendar, Customizable Household
-   Measures, Prep/Finish Matrix, Meds & Supps Scheduler, DB Deduplicator.
+   Measures, Physics-Accurate Prep Matrix, Meds Scheduler, DB Deduplicator.
    ============================================================================ */
 
 window.SF400Engines = (function () {
@@ -26,11 +26,12 @@ window.SF400Engines = (function () {
 
   const CATEGORY_PREFIX_MAP = {
     'Dals & Legumes': 'DL',
-    'Vegetables & Sabzis': 'VS',
+    'Gravy Sabzis': 'GS',
+    'Dry Sabzis': 'DS',
     'Paneer & Soy Mains': 'PN',
-    'Breakfast & Tiffin': 'BF',
-    'Breads & Bases': 'BR',
-    'Dairy & Protein Staples': 'DP',
+    'Breakfast & Snacks': 'BF',
+    'Breads & Rotis': 'BR',
+    'Pantry Staples & Dairy': 'DP',
     'Rusks, Biscuits & Snacks': 'SN',
     'Produce, Condiments & Oils': 'PC',
     'Outside & Street Food': 'OS',
@@ -43,10 +44,11 @@ window.SF400Engines = (function () {
 
   const CATEGORY_STAPLE_MAP = {
     'Dals & Legumes': 'dal',
-    'Vegetables & Sabzis': 'sabzi',
+    'Gravy Sabzis': 'sabzi',
+    'Dry Sabzis': 'sabzi',
     'Paneer & Soy Mains': 'paneer',
-    'Breakfast & Tiffin': 'breakfast',
-    'Breads & Bases': 'roti'
+    'Breakfast & Snacks': 'breakfast',
+    'Breads & Rotis': 'roti'
   };
 
   const DEFAULT_TAXONOMY = Object.keys(CATEGORY_PREFIX_MAP);
@@ -69,10 +71,18 @@ window.SF400Engines = (function () {
     'Late Night'
   ];
 
-  // Customizable Household Measures Defaults (Editable by User in UI)
+  const PRESET_GROUPS = [
+    'Breakfast',
+    'Chai & Snacks',
+    'Lunch / Dinner',
+    'High Protein',
+    'General'
+  ];
+
+  // Customizable Household Measures Defaults (Bowl terminology + Flatbreads)
   const DEFAULT_HOUSEHOLD_SIZES = {
-    smallKatori: 100,
-    mediumKatori: 150,
+    smallBowl: 100,
+    mediumBowl: 150,
     largeBowl: 220,
     cuttingCup: 90,
     smallGlass: 150,
@@ -85,6 +95,7 @@ window.SF400Engines = (function () {
     regRoti: 35,
     largeRoti: 50,
     regParatha: 80,
+    pooriUnit: 25,
     breadSlice: 28
   };
 
@@ -187,16 +198,79 @@ window.SF400Engines = (function () {
     });
   }
 
-  function getHouseholdPresetsForItem(item, customSizes) {
-    if (!item) return [];
-    const s = { ...DEFAULT_HOUSEHOLD_SIZES, ...(customSizes || {}) };
+  function normalizeSizes(customSizes) {
+    const raw = customSizes || {};
+    return {
+      ...DEFAULT_HOUSEHOLD_SIZES,
+      ...raw,
+      smallBowl: Number(raw.smallBowl ?? raw.smallKatori ?? DEFAULT_HOUSEHOLD_SIZES.smallBowl),
+      mediumBowl: Number(raw.mediumBowl ?? raw.mediumKatori ?? DEFAULT_HOUSEHOLD_SIZES.mediumBowl),
+      largeBowl: Number(raw.largeBowl ?? DEFAULT_HOUSEHOLD_SIZES.largeBowl),
+      pooriUnit: Number(raw.pooriUnit ?? DEFAULT_HOUSEHOLD_SIZES.pooriUnit)
+    };
+  }
+
+  // Identifies which vessel calibrator group applies to the currently selected item
+  function getVesselScopeForItem(item) {
+    if (!item) return null;
     const name = (item.name || '').toLowerCase();
     const cat = (item.category || '').toLowerCase();
     const tag = (item.stapleTag || '').toLowerCase();
     const mode = item.mode || '100g';
 
+    if (mode === 'unit') return null;
+
+    if (
+      tag === 'milk' ||
+      (mode === '100ml' && /\b(milk|soda|sambar|soup|tea|coffee)\b/.test(name))
+    ) {
+      return 'glass';
+    }
+
+    if (tag === 'roti' || cat.includes('roti')) {
+      return 'flatbread';
+    }
+
+    if (
+      tag === 'dal' || tag === 'sabzi' || tag === 'dahi' || tag === 'breakfast' || tag === 'fruit' ||
+      cat.includes('dal') || cat.includes('sabzi') || cat.includes('breakfast') ||
+      /\b(boiled|chaat|sweet potato|shakarkandi|raita|jawe)\b/.test(name)
+    ) {
+      return 'bowl';
+    }
+
+    return null;
+  }
+
+  function getHouseholdPresetsForItem(item, customSizes) {
+    if (!item) return [];
+    const s = normalizeSizes(customSizes);
+    const name = (item.name || '').toLowerCase();
+    const bUnit = (item.baseUnit || '').toLowerCase();
+    const cat = (item.category || '').toLowerCase();
+    const tag = (item.stapleTag || '').toLowerCase();
+    const mode = item.mode || '100g';
+
+    // 1. Unit-based items
     if (mode === 'unit') {
-      const uLabel = name.includes('slice') ? 'Slice' : name.includes('rusk') ? 'Rusk' : name.includes('soup') ? 'Cup/Pack' : 'Piece';
+      if (name.includes('coffee') || bUnit.includes('sachet')) {
+        return [
+          { id: 'u-1', label: '1 Sachet (~2.2g)', qty: 1, isUnits: true },
+          { id: 'u-2', label: '2 Sachets (~4.4g)', qty: 2, isUnits: true }
+        ];
+      }
+      if (bUnit.includes('pack') || name.includes('soup')) {
+        return [
+          { id: 'u-half', label: '½ Pack', qty: 0.5, isUnits: true },
+          { id: 'u-1', label: '1 Pack', qty: 1, isUnits: true },
+          { id: 'u-2', label: '2 Packs', qty: 2, isUnits: true }
+        ];
+      }
+      const uLabel = (name.includes('slice') || bUnit.includes('slice') || tag === 'bread' || tag === 'cheese')
+        ? 'Slice'
+        : name.includes('rusk')
+        ? 'Rusk'
+        : 'Piece';
       return [
         { id: 'u-half', label: `½ ${uLabel}`, qty: 0.5, isUnits: true },
         { id: 'u-1', label: `1 ${uLabel}`, qty: 1, isUnits: true },
@@ -205,8 +279,27 @@ window.SF400Engines = (function () {
       ];
     }
 
-    // Liquids: milk, sambar, soup, soda, vinegar
-    if (tag === 'milk' || (mode === '100ml' && (name.includes('milk') || name.includes('soda') || name.includes('sambar') || name.includes('soup') || name.includes('tea') || name.includes('coffee')))) {
+    // 2. Outside food unit-equivalents (Pizza slices & Momo pieces stored per 100g)
+    if (name.includes('pizza')) {
+      return [
+        { id: 'pz-1', label: '1 Slice (~75g)', qty: 75, unit: 'g' },
+        { id: 'pz-2', label: '2 Slices (~150g)', qty: 150, unit: 'g' },
+        { id: 'pz-3', label: '3 Slices (~225g)', qty: 225, unit: 'g' }
+      ];
+    }
+    if (name.includes('momo') && !name.includes('chutney')) {
+      return [
+        { id: 'mm-3', label: '3 Momos (~75g)', qty: 75, unit: 'g' },
+        { id: 'mm-5', label: '5 Momos (~125g)', qty: 125, unit: 'g' },
+        { id: 'mm-8', label: '8 Momos / Plate (~200g)', qty: 200, unit: 'g' }
+      ];
+    }
+
+    // 3. Liquids: milk, sambar, soup, soda, vinegar
+    if (
+      tag === 'milk' ||
+      (mode === '100ml' && /\b(milk|soda|sambar|soup|tea|coffee)\b/.test(name))
+    ) {
       return [
         { id: 'liq-cut', label: '½ Cup / Cutting', qty: Number(s.cuttingCup), unit: 'ml' },
         { id: 'liq-cup', label: '1 Cup / Sm Glass', qty: Number(s.smallGlass), unit: 'ml' },
@@ -215,12 +308,10 @@ window.SF400Engines = (function () {
       ];
     }
 
-    // Spoons & Spreads
+    // 4. Spoons & Spreads (strict word-boundary regex so "boiled" never matches "oil")
     if (
       tag === 'butter' || tag === 'sattu' ||
-      name.includes('oil') || name.includes('ghee') || name.includes('sugar') ||
-      name.includes('sauce') || name.includes('ketchup') || name.includes('chutney') ||
-      name.includes('pickle') || name.includes('achaar') || name.includes('coffee') || name.includes('vinegar')
+      /\b(oil|ghee|sugar|sauce|ketchup|chutney|pickle|achaar|vinegar)\b/.test(name)
     ) {
       const u = mode === '100ml' ? 'ml' : 'g';
       return [
@@ -231,8 +322,8 @@ window.SF400Engines = (function () {
       ];
     }
 
-    // Breads & Parathas
-    if (tag === 'roti' || tag === 'bread' || cat.includes('bread')) {
+    // 5. Flatbreads & Packaged Breads
+    if (tag === 'roti' || tag === 'bread' || cat.includes('bread') || cat.includes('roti')) {
       if (name.includes('paratha')) {
         const regP = Number(s.regParatha);
         return [
@@ -248,7 +339,7 @@ window.SF400Engines = (function () {
           { id: 'br-t3', label: '3 Tandoori Rotis', qty: 165, unit: 'g' }
         ];
       }
-      if (name.includes('bread')) {
+      if (name.includes('bread') || tag === 'bread') {
         const sl = Number(s.breadSlice);
         return [
           { id: 'br-s1', label: '1 Slice', qty: sl, unit: 'g' },
@@ -257,10 +348,11 @@ window.SF400Engines = (function () {
         ];
       }
       if (name.includes('poori')) {
+        const pUnit = Number(s.pooriUnit);
         return [
-          { id: 'br-p2', label: '2 Pooris', qty: 50, unit: 'g' },
-          { id: 'br-p4', label: '4 Pooris', qty: 100, unit: 'g' },
-          { id: 'br-p5', label: '5 Pooris', qty: 125, unit: 'g' }
+          { id: 'br-p2', label: '2 Pooris', qty: pUnit * 2, unit: 'g' },
+          { id: 'br-p4', label: '4 Pooris', qty: pUnit * 4, unit: 'g' },
+          { id: 'br-p5', label: '5 Pooris', qty: pUnit * 5, unit: 'g' }
         ];
       }
       return [
@@ -271,21 +363,22 @@ window.SF400Engines = (function () {
       ];
     }
 
-    // Katori / Bowl items
+    // 6. Bowl items (Dals, Sabzis, Dahi, Breakfast & Snacks, Fruits, Boiled snacks)
     if (
       tag === 'dal' || tag === 'sabzi' || tag === 'paneer' || tag === 'dahi' ||
       tag === 'breakfast' || tag === 'fruit' || tag === 'soya' ||
-      cat.includes('dal') || cat.includes('sabzi') || cat.includes('paneer') || cat.includes('breakfast')
+      cat.includes('dal') || cat.includes('sabzi') || cat.includes('paneer') || cat.includes('breakfast') ||
+      /\b(boiled|chaat|sweet potato|shakarkandi|raita|jawe)\b/.test(name)
     ) {
       const u = mode === '100ml' ? 'ml' : 'g';
       if (tag === 'soya') {
         return [
           { id: 'soy-sm', label: 'Small Handful (Dry)', qty: 25, unit: 'g' },
-          { id: 'soy-md', label: '1 Katori (Dry)', qty: 40, unit: 'g' },
+          { id: 'soy-md', label: '1 Medium Bowl (Dry)', qty: 40, unit: 'g' },
           { id: 'soy-lg', label: 'Large Portion (Dry)', qty: 50, unit: 'g' }
         ];
       }
-      if (tag === 'paneer' && name.includes('paneer') && !name.includes('matar') && !name.includes('kadhai')) {
+      if (tag === 'paneer' && name.includes('paneer') && !name.includes('matar') && !name.includes('kadhai') && !name.includes('bhurji')) {
         return [
           { id: 'pan-sm', label: 'Small Block', qty: 50, unit: 'g' },
           { id: 'pan-md', label: 'Medium Block', qty: 75, unit: 'g' },
@@ -293,8 +386,8 @@ window.SF400Engines = (function () {
         ];
       }
       return [
-        { id: 'kat-sm', label: 'Small Katori', qty: Number(s.smallKatori), unit: u },
-        { id: 'kat-md', label: 'Medium Katori', qty: Number(s.mediumKatori), unit: u },
+        { id: 'kat-sm', label: 'Small Bowl', qty: Number(s.smallBowl), unit: u },
+        { id: 'kat-md', label: 'Medium Bowl', qty: Number(s.mediumBowl), unit: u },
         { id: 'kat-lg', label: 'Large Bowl', qty: Number(s.largeBowl), unit: u }
       ];
     }
@@ -307,36 +400,48 @@ window.SF400Engines = (function () {
     ];
   }
 
+  // Physics-accurate Preparation / Finish Matrix:
+  // - ONLY high-moisture gravies (Dals & Gravy Sabzis, when NOT labeled NONG) get additive tadka/fat toggles.
+  // - Cooked Rotis/Parathas get ghee/butter brush options (NOT packaged loaf bread).
+  // - Dry Sabzis, Paneer Mains, NONG rows, and Pantry Staples & Dairy get NO contradictory toggles.
   function getPrepModifiersForItem(item) {
     if (!item) return [];
     const cat = (item.category || '').toLowerCase();
-    const tag = (item.stapleTag || '').toLowerCase();
+    const name = (item.name || '').toLowerCase();
     const rid = (item.rowId || '').toUpperCase();
 
-    if (tag === 'dal' || rid.startsWith('DL-') || cat.includes('dal')) {
+    // Never show cooking/gravy toggles on raw Pantry Staples & Dairy or already-NONG dishes
+    if (cat.includes('pantry') || cat.includes('staple') || name.includes('nong')) {
+      return [];
+    }
+
+    // 1. High-moisture Dals & Legumes (gravies)
+    if (rid.startsWith('DL-') || cat.includes('dal')) {
       return [
-        { id: 'base', label: 'Heeng-Jeera / NONG (Base)', per100: true, defaultFatG: 0, kcal: 0, p: 0, c: 0, f: 0 },
+        { id: 'base', label: 'Plain / Heeng-Jeera (Base)', per100: true, defaultFatG: 0, kcal: 0, p: 0, c: 0, f: 0 },
         { id: 'tadka_lt', label: 'Light Tomato-Jeera Tadka', per100: true, defaultFatG: 1.8, kcal: 18, p: 0, c: 0.5, f: 1.8 },
         { id: 'tadka_full', label: 'Full Onion-Garlic-Ghee Tadka', per100: true, defaultFatG: 3.8, kcal: 38, p: 0, c: 1.0, f: 3.8 },
         { id: 'custom_fat', label: 'Custom Ghee / Oil (g)', per100: false, defaultFatG: 2.0, kcal: 18, p: 0, c: 0, f: 2.0 }
       ];
     }
 
-    if (tag === 'roti' || tag === 'bread' || rid.startsWith('BR-') || cat.includes('bread')) {
+    // 2. High-moisture Gravy Sabzis ONLY (Dry Sabzis DS-* are excluded to preserve yield density)
+    if (rid.startsWith('GS-') || cat.includes('gravy sabzi')) {
       return [
-        { id: 'base', label: 'Dry / NONG (Base)', per100: false, defaultFatG: 0, kcal: 0, p: 0, c: 0, f: 0 },
-        { id: 'ghee_lt', label: 'Light Ghee Brush (+2.5g)', per100: false, defaultFatG: 2.5, kcal: 22.5, p: 0, c: 0, f: 2.5 },
-        { id: 'ghee_1tsp', label: '1 tsp Ghee / Butter (+5g)', per100: false, defaultFatG: 5.0, kcal: 45, p: 0, c: 0, f: 5.0 },
-        { id: 'custom_fat', label: 'Custom Ghee / Butter (g)', per100: false, defaultFatG: 1.5, kcal: 13.5, p: 0, c: 0, f: 1.5 }
-      ];
-    }
-
-    if (tag === 'sabzi' || tag === 'paneer' || rid.startsWith('VS-') || rid.startsWith('PN-') || cat.includes('sabzi') || cat.includes('paneer')) {
-      return [
-        { id: 'base', label: 'NONG / Dry-Seared (Base)', per100: true, defaultFatG: 0, kcal: 0, p: 0, c: 0, f: 0 },
+        { id: 'base', label: 'As Cooked (Base)', per100: true, defaultFatG: 0, kcal: 0, p: 0, c: 0, f: 0 },
         { id: 'oil_lt', label: 'Light Oil Tadka (+2g/100g)', per100: true, defaultFatG: 2.0, kcal: 18, p: 0, c: 0, f: 2.0 },
         { id: 'oil_rich', label: 'Rich Gravy (+5g/100g)', per100: true, defaultFatG: 5.0, kcal: 45, p: 0, c: 0, f: 5.0 },
         { id: 'custom_fat', label: 'Custom Oil / Ghee (g)', per100: false, defaultFatG: 2.5, kcal: 22.5, p: 0, c: 0, f: 2.5 }
+      ];
+    }
+
+    // 3. Cooked Flatbreads (Breads & Rotis — excludes deep-fried poori and packaged breads)
+    if ((rid.startsWith('BR-') || cat.includes('roti')) && !name.includes('poori') && !name.includes('bread')) {
+      return [
+        { id: 'base', label: 'Dry / Unbuttered (Base)', per100: false, defaultFatG: 0, kcal: 0, p: 0, c: 0, f: 0 },
+        { id: 'ghee_lt', label: 'Light Ghee Brush (+2.5g)', per100: false, defaultFatG: 2.5, kcal: 22.5, p: 0, c: 0, f: 2.5 },
+        { id: 'ghee_1tsp', label: '1 tsp Ghee / Butter (+5g)', per100: false, defaultFatG: 5.0, kcal: 45, p: 0, c: 0, f: 5.0 },
+        { id: 'custom_fat', label: 'Custom Ghee / Butter (g)', per100: false, defaultFatG: 1.5, kcal: 13.5, p: 0, c: 0, f: 1.5 }
       ];
     }
 
@@ -443,54 +548,24 @@ window.SF400Engines = (function () {
     return Number((base + bonus).toFixed(0));
   }
 
-  // Non-destructive Database Deduplicator & Nomenclature Cleaner
-  // Identifies redundant tadka/duplicate preparation rows now handled by the Prep Matrix
+  // Non-destructive Database Deduplicator:
+  // Respects distinct preparations (e.g., Dry NONG vs Onion-Tomato, Gravy vs Dry)
+  // and flags ONLY exact normalized name duplicates within the same category.
   function findRedundantPrepRows(masterDb) {
     const redundantIds = new Set();
     const reasons = [];
-    const byName = (masterDb || []).map(r => ({
-      row: r,
-      lc: (r.name || '').toLowerCase(),
-      rid: (r.rowId || '').toUpperCase()
-    }));
-
-    // Rule 1: Black Masoor Dal Tadka (DL-16) when Sabut/Black Masoor Dal (DL-12) exists
-    const hasBaseBlackMasoor = byName.some(x => x.lc.includes('black masoor') && !x.lc.includes('tadka'));
-    if (hasBaseBlackMasoor) {
-      byName.filter(x => x.lc.includes('black masoor') && x.lc.includes('tadka')).forEach(x => {
-        redundantIds.add(x.row.id);
-        reasons.push(`[${x.row.rowId}] ${x.row.name} → handled by Black Masoor Dal + Prep Matrix`);
-      });
-    }
-
-    // Rule 2: Poori duplicate (unit vs gram basis) — keep gram basis (BR-06) which has Household Measures for 2/4/5 pooris
-    const hasGramPoori = byName.some(x => x.lc.includes('poori') && x.row.mode === '100g');
-    if (hasGramPoori) {
-      byName.filter(x => x.lc.includes('poori') && x.row.mode === 'unit').forEach(x => {
-        redundantIds.add(x.row.id);
-        reasons.push(`[${x.row.rowId}] ${x.row.name} → unified under Home Atta Poori (100g + Household Pieces)`);
-      });
-    }
-
-    // Rule 3: Exact normalized name duplicates (ignoring parenthetical tags like "(Gram Basis)" or "(Hing-Jeera NONG)")
     const seen = new Map();
-    byName.forEach(x => {
-      if (redundantIds.has(x.row.id)) return;
-      const core = x.lc
-        .replace(/\(.*?\)/g, '')
-        .replace(/\b(tadka|nong|gram basis|home-style|homemade)\b/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (!core || core.length < 5) return;
-      if (seen.has(core)) {
-        const first = seen.get(core);
-        // Only flag if same category and one is clearly a tadka/oil duplicate of the same dish
-        if (first.row.category === x.row.category && (x.lc.includes('tadka') || x.lc.includes('ghee') || x.lc.includes('gram basis'))) {
-          redundantIds.add(x.row.id);
-          reasons.push(`[${x.row.rowId}] ${x.row.name} → duplicate of [${first.row.rowId}] ${first.row.name}`);
-        }
+
+    (masterDb || []).forEach(row => {
+      const normName = (row.name || '').toLowerCase().replace(/\s+/g, ' ').trim();
+      if (!normName) return;
+      const key = `${row.category}::${normName}`;
+      if (seen.has(key)) {
+        const first = seen.get(key);
+        redundantIds.add(row.id);
+        reasons.push(`[${row.rowId}] ${row.name} → exact duplicate of [${first.rowId}] ${first.name}`);
       } else {
-        seen.set(core, x);
+        seen.set(key, row);
       }
     });
 
@@ -505,7 +580,7 @@ window.SF400Engines = (function () {
       mealPresets,
       protocolRules
     };
-    return `// Auto-exported SF-400 Protocol Ledger Database (v6.2)\nwindow.DEFAULT_PROTOCOL_DATA = ${JSON.stringify(payload, null, 2)};\n`;
+    return `// Auto-exported SF-400 Protocol Ledger Database (v6.3)\nwindow.DEFAULT_PROTOCOL_DATA = ${JSON.stringify(payload, null, 2)};\n`;
   }
 
   return {
@@ -517,6 +592,7 @@ window.SF400Engines = (function () {
     DEFAULT_TAXONOMY,
     TDEE_MODES,
     QUICK_MEAL_PRESETS,
+    PRESET_GROUPS,
     DEFAULT_HOUSEHOLD_SIZES,
     DEFAULT_MED_REGIMENS,
     MED_FREQUENCIES,
@@ -526,6 +602,7 @@ window.SF400Engines = (function () {
     getDefaultWindowNameForHour,
     extractWindowDescriptor,
     renumberWindowsList,
+    getVesselScopeForItem,
     getHouseholdPresetsForItem,
     getPrepModifiersForItem,
     isRegimenScheduledOnDay,

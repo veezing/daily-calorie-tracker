@@ -7,8 +7,8 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="SF-400 Ledger v5" />
-  <title>SF-400 Protocol Ledger v6.2</title>
+  <meta name="apple-mobile-web-app-title" content="SF-400 Ledger v6.3" />
+  <title>SF-400 Protocol Ledger v6.3</title>
 
   <!-- 1. MODULAR ENGINE & BASELINE DATABASE -->
   <script src="./database.js"></script>
@@ -58,6 +58,7 @@
       DEFAULT_TAXONOMY,
       TDEE_MODES,
       QUICK_MEAL_PRESETS,
+      PRESET_GROUPS = ['Breakfast', 'Chai & Snacks', 'Lunch / Dinner', 'High Protein', 'General'],
       DEFAULT_HOUSEHOLD_SIZES,
       DEFAULT_MED_REGIMENS,
       MED_FREQUENCIES,
@@ -67,6 +68,7 @@
       getDefaultWindowNameForHour,
       extractWindowDescriptor,
       renumberWindowsList,
+      getVesselScopeForItem = () => null,
       getHouseholdPresetsForItem,
       getPrepModifiersForItem,
       isRegimenScheduledOnDay,
@@ -140,11 +142,20 @@
       });
       const [showMedsDrawer, setShowMedsDrawer] = useState(false);
 
-      // v6.2 Customizable Household Measures (Katori / Cup / Roti / Spoon sizes)
+      // v6.3 Customizable Household Measures (Bowl / Cup / Roti / Paratha / Poori sizes)
       const [householdSizes, setHouseholdSizes] = useState(() => {
         const saved = localStorage.getItem('sf400_household_sizes');
         if (saved) {
-          try { return { ...DEFAULT_HOUSEHOLD_SIZES, ...JSON.parse(saved) }; } catch (e) {}
+          try {
+            const p = JSON.parse(saved);
+            return {
+              ...DEFAULT_HOUSEHOLD_SIZES,
+              ...p,
+              smallBowl: Number(p.smallBowl ?? p.smallKatori ?? DEFAULT_HOUSEHOLD_SIZES.smallBowl ?? 100),
+              mediumBowl: Number(p.mediumBowl ?? p.mediumKatori ?? DEFAULT_HOUSEHOLD_SIZES.mediumBowl ?? 150),
+              pooriUnit: Number(p.pooriUnit ?? DEFAULT_HOUSEHOLD_SIZES.pooriUnit ?? 25)
+            };
+          } catch (e) {}
         }
         return DEFAULT_HOUSEHOLD_SIZES;
       });
@@ -157,13 +168,25 @@
       const [editingMedId, setEditingMedId] = useState(null);
       const [medEditDraft, setMedEditDraft] = useState({});
 
-      // v6.1/v6.2 Speed-Logging, Prep Matrix (Editable Ghee/Oil), Selective Presets & Chai Builder
+      // v6.3 Speed-Logging, Prep Matrix, Presets (Edit/Group/Sort), Visual Cloner & Chai Builder
       const [activePrepId, setActivePrepId] = useState('base');
       const [customFatG, setCustomFatG] = useState('0');
       const [presetSearch, setPresetSearch] = useState('');
+      const [presetGroupFilter, setPresetGroupFilter] = useState('All');
+      const [presetSortBy, setPresetSortBy] = useState('recent');
+      const [editingPresetId, setEditingPresetId] = useState(null);
+      const [presetEditDraft, setPresetEditDraft] = useState(null);
+      const [presetAddSearch, setPresetAddSearch] = useState('');
+
       const [subsetPresetWindowId, setSubsetPresetWindowId] = useState(null);
       const [subsetSelectedIds, setSubsetSelectedIds] = useState({});
       const [subsetPresetName, setSubsetPresetName] = useState('');
+      const [subsetPresetGroup, setSubsetPresetGroup] = useState('General');
+
+      const [showCloneDrawer, setShowCloneDrawer] = useState(false);
+      const [cloneSourceMode, setCloneSourceMode] = useState('yesterday');
+      const [cloneCustomDay, setCloneCustomDay] = useState(null);
+      const [cloneCheckedItems, setCloneCheckedItems] = useState({});
       const [multiSelectMode, setMultiSelectMode] = useState(false);
       const [multiQueue, setMultiQueue] = useState([]);
       const [showChaiBuilder, setShowChaiBuilder] = useState(false);
@@ -243,7 +266,7 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         { id: 'roti', label: 'Roti / Phulka', defaultOn: true, hasVariant: true },
         { id: 'dal', label: 'Dal', defaultOn: true, hasVariant: true },
         { id: 'sabzi', label: 'Sabzi', defaultOn: true, hasVariant: true },
-        { id: 'breakfast', label: 'Tiffin / Breakfast', defaultOn: false, hasVariant: true },
+        { id: 'breakfast', label: 'Breakfast / Snack', defaultOn: false, hasVariant: true },
         { id: 'soya', label: 'Soya Chunks', defaultOn: true, hasVariant: false },
         { id: 'paneer', label: 'Paneer', defaultOn: true, hasVariant: true },
         { id: 'dahi', label: 'Dahi / Curd', defaultOn: true, hasVariant: true },
@@ -275,7 +298,8 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
 
       const [openPopoverId, setOpenPopoverId] = useState(null);
       const [popoverSearch, setPopoverSearch] = useState('');
-      const [suggestTargetWindow, setSuggestTargetWindow] = useState('Meal 7');
+      const [suggestTargetWindow, setSuggestTargetWindow] = useState('__next__');
+      const [nextMealDescriptor, setNextMealDescriptor] = useState('Dinner');
       const [cardQtyOverrides, setCardQtyOverrides] = useState({});
 
       useEffect(() => {
@@ -560,6 +584,10 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         }
       }, [viewedDayIndex, activeMealWindows]);
 
+      useEffect(() => {
+        setSuggestTargetWindow('__next__');
+      }, [viewedDayIndex]);
+
       // Pure Dynamic Categories (Derived exclusively from active Master DB rows)
       const categories = useMemo(() => {
         const dbCats = masterDb.map(i => (i.category || '').trim()).filter(Boolean);
@@ -716,14 +744,27 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
       };
 
       // Dynamic Meds & Supplements helpers for viewedDayIndex
+      const getRegimenCumulativeDoses = (reg) => {
+        let total = Number(reg?.priorDoses || 0);
+        Object.values(daysArchive || {}).forEach(d => {
+          total += getRegimenDoseCountOnDay(reg, d);
+        });
+        return total;
+      };
+
       const dayVisibleMedRegimens = useMemo(() => {
         return medRegimens.filter(reg => {
-          const scheduled = isRegimenScheduledOnDay(reg, viewedDayIndex);
           const takenCount = getRegimenDoseCountOnDay(reg, currentDayObj);
-          // Immutable history: always show if taken on this day, even if archived/ended later
-          return scheduled || takenCount > 0;
+          // Immutable history: always show if taken on this day, even if archived/completed later
+          if (takenCount > 0) return true;
+          // Auto-deactivate once full course doses (e.g. 8/8) are completed
+          if (reg.totalCourseDoses) {
+            const cum = getRegimenCumulativeDoses(reg);
+            if (cum >= Number(reg.totalCourseDoses)) return false;
+          }
+          return isRegimenScheduledOnDay(reg, viewedDayIndex);
         });
-      }, [medRegimens, viewedDayIndex, currentDayObj]);
+      }, [medRegimens, viewedDayIndex, currentDayObj, daysArchive]);
 
       const medSummaryStats = useMemo(() => {
         let totalDue = 0;
@@ -741,14 +782,6 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         });
         return { totalDue, totalTaken, count: dayVisibleMedRegimens.length };
       }, [dayVisibleMedRegimens, currentDayObj]);
-
-      const getRegimenCumulativeDoses = (reg) => {
-        let total = Number(reg?.priorDoses || 0);
-        Object.values(daysArchive || {}).forEach(d => {
-          total += getRegimenDoseCountOnDay(reg, d);
-        });
-        return total;
-      };
 
       const handleStartEditMed = (reg) => {
         setEditingMedId(reg.id);
@@ -997,32 +1030,200 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         triggerQuickToast(`✓ Logged ${chaiConfig.drink} (${milkMl}ml milk + ${sug}g sugar)`);
       };
 
-      const handleCloneYesterdayMeal = () => {
-        const prevDay = daysArchive[viewedDayIndex - 1];
-        if (!prevDay || !prevDay.items || prevDay.items.length === 0) {
-          alert(`No logged meals found on Day ${viewedDayIndex - 1} to clone.`);
+      // Visual Meal Cloner (Today / Yesterday / Any Day + Selective Checkboxes)
+      const availableCloneDays = useMemo(() => {
+        return allSavedDayNumbers
+          .filter(d => {
+            if (d === viewedDayIndex) return false;
+            const rec = daysArchive[d];
+            return rec && Array.isArray(rec.items) && rec.items.length > 0;
+          })
+          .sort((a, b) => b - a)
+          .slice(0, 20);
+      }, [allSavedDayNumbers, daysArchive, viewedDayIndex]);
+
+      const resolvedCloneDayIndex = useMemo(() => {
+        if (cloneSourceMode === 'today') return viewedDayIndex;
+        if (cloneSourceMode === 'yesterday') return viewedDayIndex - 1;
+        return cloneCustomDay || availableCloneDays[0] || (viewedDayIndex - 1);
+      }, [cloneSourceMode, viewedDayIndex, cloneCustomDay, availableCloneDays]);
+
+      const cloneSourceWindows = useMemo(() => {
+        const srcDay = resolvedCloneDayIndex === viewedDayIndex ? currentDayObj : daysArchive[resolvedCloneDayIndex];
+        if (!srcDay || !Array.isArray(srcDay.items) || srcDay.items.length === 0) return [];
+        const wins = Array.isArray(srcDay.mealWindows) ? srcDay.mealWindows : [];
+        return wins
+          .filter(w => {
+            if (resolvedCloneDayIndex === viewedDayIndex && w.id === selectedMealWindow) return false;
+            return srcDay.items.some(i => i.mealWindow === w.id);
+          })
+          .map(w => {
+            const wItems = srcDay.items.filter(i => i.mealWindow === w.id);
+            const sumKcal = wItems.reduce((s, i) => s + Number(i.kcal || 0), 0);
+            const sumP = wItems.reduce((s, i) => s + Number(i.protein || 0), 0);
+            return { ...w, items: wItems, sumKcal, sumP };
+          });
+      }, [resolvedCloneDayIndex, viewedDayIndex, currentDayObj, daysArchive, selectedMealWindow]);
+
+      const handleCloneSelectedItems = (itemsList, sourceLabel) => {
+        const picked = (itemsList || []).filter(it => cloneCheckedItems[it.id] !== false);
+        if (picked.length === 0) {
+          alert('Select at least 1 item to clone.');
           return;
         }
-        const prevWins = (prevDay.mealWindows || []).filter(w => prevDay.items.some(i => i.mealWindow === w.id));
-        if (prevWins.length === 0) return;
-        const winChoices = prevWins.map((w, idx) => `${idx + 1}. ${w.label}`).join('\n');
-        const pick = prompt(`Clone which meal from Day ${viewedDayIndex - 1} into ${activeTargetWindowLabel}?\n\n${winChoices}\n\nEnter number (1-${prevWins.length}):`, '1');
-        if (!pick) return;
-        const idx = parseInt(pick, 10) - 1;
-        const chosenWin = prevWins[idx];
-        if (!chosenWin) return;
-        const sourceItems = prevDay.items.filter(i => i.mealWindow === chosenWin.id);
         const now = Date.now();
         updateCurrentDay(base => {
           const { windows, targetId } = resolveTargetWindow(base, selectedMealWindow);
-          const cloned = sourceItems.map((it, k) => ({
+          const cloned = picked.map((it, k) => ({
             ...it,
             id: `clone-${now}-${k}`,
             mealWindow: targetId
           }));
           return { ...base, mealWindows: windows, items: [...(base.items || []), ...cloned] };
         });
-        triggerQuickToast(`✓ Cloned ${sourceItems.length} items from D${viewedDayIndex - 1} ${chosenWin.label}`);
+        setShowCloneDrawer(false);
+        triggerQuickToast(`✓ Cloned ${picked.length} item(s) from ${sourceLabel}`);
+      };
+
+      // Curated Presets: Grouping, Sorting & Inline Editor
+      const availablePresetGroups = useMemo(() => {
+        const customGroups = mealPresets.map(p => (p.group || '').trim()).filter(Boolean);
+        return ['All', ...Array.from(new Set([...PRESET_GROUPS, ...customGroups]))];
+      }, [mealPresets]);
+
+      const filteredAndSortedPresets = useMemo(() => {
+        const q = presetSearch.trim().toLowerCase();
+        const filtered = mealPresets.filter(p => {
+          const grp = (p.group || 'General').trim();
+          const matchesGroup = presetGroupFilter === 'All' || grp.toLowerCase() === presetGroupFilter.toLowerCase();
+          if (!matchesGroup) return false;
+          if (!q) return true;
+          return (p.name || '').toLowerCase().includes(q) ||
+            grp.toLowerCase().includes(q) ||
+            (p.items || []).some(it => (it.name || '').toLowerCase().includes(q));
+        });
+
+        const sorted = [...filtered];
+        if (presetSortBy === 'name') {
+          sorted.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        } else if (presetSortBy === 'protein') {
+          sorted.sort((a, b) => {
+            const pA = (a.items || []).reduce((s, i) => s + Number(i.protein || 0), 0);
+            const pB = (b.items || []).reduce((s, i) => s + Number(i.protein || 0), 0);
+            return pB - pA;
+          });
+        } else if (presetSortBy === 'kcal') {
+          sorted.sort((a, b) => {
+            const kA = (a.items || []).reduce((s, i) => s + Number(i.kcal || 0), 0);
+            const kB = (b.items || []).reduce((s, i) => s + Number(i.kcal || 0), 0);
+            return kA - kB;
+          });
+        }
+        return sorted;
+      }, [mealPresets, presetSearch, presetGroupFilter, presetSortBy]);
+
+      const handleStartEditPreset = (preset) => {
+        setEditingPresetId(preset.id);
+        setPresetAddSearch('');
+        setPresetEditDraft({
+          id: preset.id,
+          name: preset.name || '',
+          group: preset.group || 'General',
+          items: (preset.items || []).map(it => ({ ...it }))
+        });
+      };
+
+      const handleRescalePresetDraftItem = (idx, rawVal) => {
+        setPresetEditDraft(prev => {
+          if (!prev) return prev;
+          const nextItems = prev.items.map((it, i) => {
+            if (i !== idx) return it;
+            const val = parseFloat(rawVal);
+            if (isNaN(val) || val < 0) return { ...it, _draftQty: rawVal };
+
+            const dbMatch = masterDb.find(db => (db.name || '').trim().toLowerCase() === (it.name || '').trim().toLowerCase());
+            const isUnit = it.units !== undefined || it.isUnit === true || (it.massG === null && dbMatch?.mode === 'unit');
+
+            if (isUnit) {
+              const baseK = dbMatch?.mode === 'unit' ? dbMatch.kcal : (it.units > 0 ? it.kcal / it.units : it.kcal);
+              const baseP = dbMatch?.mode === 'unit' ? dbMatch.protein : (it.units > 0 ? it.protein / it.units : it.protein);
+              const baseC = dbMatch?.mode === 'unit' ? dbMatch.carbs : (it.units > 0 ? it.carbs / it.units : it.carbs);
+              const baseF = dbMatch?.mode === 'unit' ? dbMatch.fat : (it.units > 0 ? it.fat / it.units : it.fat);
+              const uMass = dbMatch?.unitMassG || (it.massG && it.units > 0 ? it.massG / it.units : null);
+              return {
+                ...it,
+                _draftQty: rawVal,
+                units: val,
+                isUnit: true,
+                massG: uMass ? Number((val * uMass).toFixed(1)) : null,
+                refUnit: `${val} pc(s)${uMass ? ` (~${(val * uMass).toFixed(0)}g)` : ''}`,
+                kcal: Number((baseK * val).toFixed(1)),
+                protein: Number((baseP * val).toFixed(1)),
+                carbs: Number((baseC * val).toFixed(1)),
+                fat: Number((baseF * val).toFixed(1))
+              };
+            }
+
+            const oldMass = Number(it.massG || 100);
+            const rateK = dbMatch && dbMatch.mode !== 'unit' ? dbMatch.kcal : (oldMass > 0 ? (it.kcal / oldMass) * 100 : 0);
+            const rateP = dbMatch && dbMatch.mode !== 'unit' ? dbMatch.protein : (oldMass > 0 ? (it.protein / oldMass) * 100 : 0);
+            const rateC = dbMatch && dbMatch.mode !== 'unit' ? dbMatch.carbs : (oldMass > 0 ? (it.carbs / oldMass) * 100 : 0);
+            const rateF = dbMatch && dbMatch.mode !== 'unit' ? dbMatch.fat : (oldMass > 0 ? (it.fat / oldMass) * 100 : 0);
+            const ratio = val / 100.0;
+            return {
+              ...it,
+              _draftQty: rawVal,
+              massG: val,
+              refUnit: `${val.toFixed(1)}g`,
+              kcal: Number((rateK * ratio).toFixed(1)),
+              protein: Number((rateP * ratio).toFixed(1)),
+              carbs: Number((rateC * ratio).toFixed(1)),
+              fat: Number((rateF * ratio).toFixed(1))
+            };
+          });
+          return { ...prev, items: nextItems };
+        });
+      };
+
+      const handleAppendDbItemToPresetDraft = (dbItem) => {
+        const isUnit = dbItem.mode === 'unit';
+        setPresetEditDraft(prev => {
+          if (!prev) return prev;
+          const nextItem = {
+            name: dbItem.name,
+            refUnit: isUnit ? `1 × ${dbItem.baseUnit}` : '100.0g',
+            massG: isUnit ? (dbItem.unitMassG || null) : 100,
+            ...(isUnit ? { units: 1 } : {}),
+            isUnit,
+            kcal: Number(dbItem.kcal.toFixed(1)),
+            protein: Number(dbItem.protein.toFixed(1)),
+            carbs: Number(dbItem.carbs.toFixed(1)),
+            fat: Number(dbItem.fat.toFixed(1)),
+            source: `SF-400 scale verified (${dbItem.rowId})`
+          };
+          return { ...prev, items: [...prev.items, nextItem] };
+        });
+        setPresetAddSearch('');
+      };
+
+      const handleSavePresetDraft = () => {
+        if (!presetEditDraft) return;
+        const cleanName = (presetEditDraft.name || '').trim();
+        if (!cleanName) { alert('Preset name cannot be empty.'); return; }
+        if (!presetEditDraft.items || presetEditDraft.items.length === 0) {
+          alert('Keep at least 1 item in the preset.');
+          return;
+        }
+        const cleanedItems = presetEditDraft.items.map(({ _draftQty, ...rest }) => rest);
+        setMealPresets(prev => prev.map(p => p.id === presetEditDraft.id ? {
+          ...p,
+          name: cleanName,
+          group: (presetEditDraft.group || 'General').trim(),
+          items: cleanedItems
+        } : p));
+        setEditingPresetId(null);
+        setPresetEditDraft(null);
+        triggerQuickToast(`✓ Updated preset "${cleanName}"`);
       };
 
       const weightTelemetry = useMemo(() => {
@@ -1746,7 +1947,14 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         const initChecked = {};
         windowItems.forEach(i => { initChecked[i.id] = true; });
         setSubsetSelectedIds(initChecked);
-        setSubsetPresetName(`My ${extractWindowDescriptor(windowLabel)} Stack`);
+        const desc = extractWindowDescriptor(windowLabel);
+        setSubsetPresetName(`My ${desc} Stack`);
+        const lc = desc.toLowerCase();
+        setSubsetPresetGroup(
+          lc.includes('breakfast') || lc.includes('morning') ? 'Breakfast' :
+          lc.includes('snack') || lc.includes('tea') || lc.includes('street') ? 'Chai & Snacks' :
+          lc.includes('lunch') || lc.includes('dinner') ? 'Lunch / Dinner' : 'General'
+        );
         setSubsetPresetWindowId(windowId);
       };
 
@@ -1762,6 +1970,7 @@ const [masterDbSearch, setMasterDbSearch] = useState('');
         const newPreset = {
           id: `preset-${Date.now()}`,
           name: cleanName,
+          group: (subsetPresetGroup || 'General').trim(),
           items: windowItems.map(i => ({
             name: i.name, refUnit: i.refUnit, massG: i.massG,
             ...(i.units !== undefined ? { units: i.units } : {}),
@@ -3186,15 +3395,29 @@ ${trailingRows}
                   pushCard('fruit_dairy', `Fruit & Dairy Bowl (${dbFruit.name})`, 'Balanced natural carbs paired with slow-digesting dairy', items);
                 }
 
+                const nextMealNum = activeMealWindows.length + 1;
+                const nextMealFullLabel = `Meal ${nextMealNum} (${nextMealDescriptor})`;
+                const resolvedSuggestLabel = suggestTargetWindow === '__next__'
+                  ? nextMealFullLabel
+                  : (activeMealWindows.find(w => w.id === suggestTargetWindow)?.label || nextMealFullLabel);
+
                 const logMealOption = (itemsList) => {
                   const validItems = itemsList.filter(it => Number(it.qty) > 0);
                   if (validItems.length === 0) return;
+                  const nowTs = Date.now();
+                  let createdId = null;
                   updateCurrentDay(base => {
-                    const { windows, targetId } = resolveTargetWindow(base, suggestTargetWindow || selectedMealWindow);
+                    let windows = Array.isArray(base.mealWindows) ? [...base.mealWindows] : [];
+                    let targetId = suggestTargetWindow;
+                    if (!targetId || targetId === '__next__' || !windows.some(w => w.id === targetId)) {
+                      createdId = `mw-${nowTs}`;
+                      windows = renumberWindowsList([...windows, { id: createdId, label: nextMealDescriptor }]);
+                      targetId = createdId;
+                    }
                     const newLogItems = validItems.map((it, idx) => {
                       const isUnit = Boolean(it.isUnits || it.food.mode === 'unit');
                       return {
-                        id: `suggest-${Date.now()}-${idx}`,
+                        id: `suggest-${nowTs}-${idx}`,
                         mealWindow: targetId,
                         name: it.food.name,
                         refUnit: it.portionStr,
@@ -3214,24 +3437,41 @@ ${trailingRows}
                       items: [...(base.items || []), ...newLogItems]
                     };
                   });
+                  if (createdId) {
+                    setSelectedMealWindow(createdId);
+                    setSuggestTargetWindow(createdId);
+                  }
                 };
 
                 return (
                   <div className="mt-4 bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 space-y-3">
                     <details className="text-xs text-slate-300">
-                      <summary className="cursor-pointer font-semibold text-emerald-400 select-none flex items-center justify-between">
+                      <summary className="cursor-pointer font-semibold text-emerald-400 select-none flex items-center justify-between gap-2 flex-wrap">
                         <span>🍽 Smart Evening Pairings ({remK.toFixed(0)} kcal runway | {remP > 0 ? `${remP.toFixed(1)}g P to floor` : 'Floor cleared ✓'})</span>
-                        <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center gap-1.5 flex-wrap" onClick={(e) => e.stopPropagation()}>
                           <span className="text-[10px] text-slate-400 font-mono">Target:</span>
                           <select
                             value={suggestTargetWindow}
                             onChange={(e) => setSuggestTargetWindow(e.target.value)}
-                            className="bg-slate-950 border border-slate-700 rounded px-2 py-0.5 text-[11px] text-emerald-300 font-mono cursor-pointer"
+                            className="bg-slate-950 border border-slate-700 rounded px-2 py-0.5 text-[11px] text-emerald-300 font-mono cursor-pointer max-w-[190px]"
                           >
+                            <option value="__next__">+ Next: {nextMealFullLabel}</option>
                             {activeMealWindows.map(w => (
                               <option key={w.id} value={w.id}>{w.label}</option>
                             ))}
                           </select>
+                          {suggestTargetWindow === '__next__' && (
+                            <select
+                              value={nextMealDescriptor}
+                              onChange={(e) => setNextMealDescriptor(e.target.value)}
+                              className="bg-slate-950 border border-emerald-500/40 rounded px-1.5 py-0.5 text-[10px] text-amber-300 font-mono cursor-pointer"
+                              title="Choose window label for next meal"
+                            >
+                              {['Dinner', 'Evening Snack', 'Street Refuel', 'Late Night', 'Lunch', 'Breakfast'].map(lbl => (
+                                <option key={lbl} value={lbl}>{lbl}</option>
+                              ))}
+                            </select>
+                          )}
                         </div>
                       </summary>
 
@@ -3439,7 +3679,7 @@ ${trailingRows}
                                   onClick={() => logMealOption(c.items)}
                                   className="mt-2 w-full py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 text-[10px] font-mono font-bold cursor-pointer transition-colors"
                                 >
-                                  + Log to {activeMealWindows.find(w => w.id === suggestTargetWindow)?.label || suggestTargetWindow}
+                                  + Log to {resolvedSuggestLabel}
                                 </button>
                               </div>
                             </div>
@@ -3507,11 +3747,18 @@ ${trailingRows}
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={handleCloneYesterdayMeal}
-                          className="text-[10px] font-mono px-2 py-0.5 rounded bg-violet-500/15 text-violet-200 border border-violet-500/30 hover:bg-violet-500/25 cursor-pointer"
-                          title={`Clone a meal window from Day ${viewedDayIndex - 1}`}
+                          onClick={() => {
+                            setShowCloneDrawer(!showCloneDrawer);
+                            setCloneCheckedItems({});
+                          }}
+                          className={`text-[10px] font-mono px-2 py-0.5 rounded border cursor-pointer transition ${
+                            showCloneDrawer
+                              ? 'bg-violet-500/30 text-violet-100 border-violet-400 font-bold'
+                              : 'bg-violet-500/15 text-violet-200 border-violet-500/30 hover:bg-violet-500/25'
+                          }`}
+                          title="Clone a meal or selected items from Today, Yesterday, or Any Day"
                         >
-                          📋 Clone D{viewedDayIndex - 1}
+                          📋 Clone Meal {showCloneDrawer ? '▴' : '▾'}
                         </button>
                         <button
                           type="button"
@@ -3605,8 +3852,120 @@ ${trailingRows}
                         </button>
                       </div>
                     </div>
+
+                    {/* VISUAL MEAL CLONER DRAWER (Today / Yesterday / Any Day + Item Checkboxes) */}
+                    {showCloneDrawer && (
+                      <div className="pt-2.5 mt-1 border-t border-slate-800 space-y-2.5 text-xs">
+                        <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                          <div className="flex items-center gap-1">
+                            {[
+                              { id: 'today', label: `Today (D${viewedDayIndex})` },
+                              { id: 'yesterday', label: `Yesterday (D${viewedDayIndex - 1})` },
+                              { id: 'custom', label: 'Any Day' }
+                            ].map(tab => (
+                              <button
+                                key={tab.id}
+                                type="button"
+                                onClick={() => {
+                                  setCloneSourceMode(tab.id);
+                                  setCloneCheckedItems({});
+                                }}
+                                className={`px-2 py-1 rounded text-[10px] font-mono border cursor-pointer transition ${
+                                  cloneSourceMode === tab.id
+                                    ? 'bg-violet-500/25 text-violet-100 border-violet-400 font-bold'
+                                    : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
+                                }`}
+                              >
+                                {tab.label}
+                              </button>
+                            ))}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setShowCloneDrawer(false)}
+                            className="text-slate-400 hover:text-white text-xs px-1 cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        </div>
+
+                        {cloneSourceMode === 'custom' && (
+                          <select
+                            value={resolvedCloneDayIndex}
+                            onChange={(e) => {
+                              setCloneCustomDay(Number(e.target.value));
+                              setCloneCheckedItems({});
+                            }}
+                            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-mono text-violet-200"
+                          >
+                            {availableCloneDays.map(dIdx => {
+                              const rec = daysArchive[dIdx];
+                              const m = getDayMetrics(rec);
+                              return (
+                                <option key={dIdx} value={dIdx}>
+                                  D{dIdx} — {rec.label || getCalendarInfoForDay(dIdx).dateStr} ({m.kcal.toFixed(0)} kcal)
+                                </option>
+                              );
+                            })}
+                          </select>
+                        )}
+
+                        {cloneSourceWindows.length === 0 ? (
+                          <div className="text-[11px] text-slate-400 italic bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-center">
+                            No other logged meals found on Day {resolvedCloneDayIndex}.
+                          </div>
+                        ) : (
+                          <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+                            {cloneSourceWindows.map(win => {
+                              const selCount = win.items.filter(it => cloneCheckedItems[it.id] !== false).length;
+                              return (
+                                <div key={win.id} className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <div className="font-bold text-violet-200 text-[11px] truncate">{win.label}</div>
+                                      <div className="text-[10px] font-mono text-slate-400">
+                                        {win.items.length} items • {win.sumKcal.toFixed(0)} kcal • {win.sumP.toFixed(1)}g P
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCloneSelectedItems(win.items, `D${resolvedCloneDayIndex} ${win.label}`)}
+                                      className="px-2.5 py-1 rounded bg-violet-600 hover:bg-violet-500 text-white font-bold font-mono text-[10px] cursor-pointer shrink-0"
+                                    >
+                                      + Clone ({selCount})
+                                    </button>
+                                  </div>
+                                  <div className="flex flex-wrap gap-1 pt-1 border-t border-slate-800/70">
+                                    {win.items.map(it => {
+                                      const isChecked = cloneCheckedItems[it.id] !== false;
+                                      return (
+                                        <label
+                                          key={it.id}
+                                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] cursor-pointer transition ${
+                                            isChecked
+                                              ? 'bg-slate-900 border-violet-500/40 text-slate-200'
+                                              : 'bg-slate-950 border-slate-800 text-slate-500 line-through'
+                                          }`}
+                                        >
+                                          <input
+                                            type="checkbox"
+                                            checked={isChecked}
+                                            onChange={(e) => setCloneCheckedItems(prev => ({ ...prev, [it.id]: e.target.checked }))}
+                                          />
+                                          <span className="truncate max-w-[140px]">{it.name}</span>
+                                        </label>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                  {/* Curated Presets (Collapsible & Searchable) */}
+                  {/* Curated Presets (Collapsible, Searchable, Grouped, Sorted & Editable) */}
                   <div className="bg-slate-900 border border-amber-500/30 rounded-xl p-3.5 space-y-2.5">
                     <button
                       type="button"
@@ -3622,31 +3981,188 @@ ${trailingRows}
 
                     {showPresets && (
                       <div className="pt-2 border-t border-slate-800 space-y-2">
-                        <input
-                          type="text"
-                          value={presetSearch}
-                          onChange={(e) => setPresetSearch(e.target.value)}
-                          placeholder="Search presets by name or ingredient..."
-                          className="w-full bg-slate-950 border border-slate-700 focus:border-amber-400 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none"
-                        />
-                        <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
-                          {mealPresets.filter(p => {
-                            const q = presetSearch.trim().toLowerCase();
-                            if (!q) return true;
-                            return (p.name || '').toLowerCase().includes(q) ||
-                              (p.items || []).some(it => (it.name || '').toLowerCase().includes(q));
-                          }).map((preset) => {
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={presetSearch}
+                            onChange={(e) => setPresetSearch(e.target.value)}
+                            placeholder="Search presets or ingredients..."
+                            className="flex-1 min-w-0 bg-slate-950 border border-slate-700 focus:border-amber-400 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none"
+                          />
+                          <select
+                            value={presetSortBy}
+                            onChange={(e) => setPresetSortBy(e.target.value)}
+                            className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] font-mono text-amber-200 cursor-pointer shrink-0"
+                            title="Sort Presets"
+                          >
+                            <option value="recent">Recent</option>
+                            <option value="name">A → Z</option>
+                            <option value="protein">High P</option>
+                            <option value="kcal">Low kcal</option>
+                          </select>
+                        </div>
+
+                        {/* Preset Group Filter Chips */}
+                        <div className="flex gap-1 overflow-x-auto pb-1 scrollbar-none">
+                          {availablePresetGroups.map(grp => (
+                            <button
+                              key={grp}
+                              type="button"
+                              onClick={() => setPresetGroupFilter(grp)}
+                              className={`px-2 py-0.5 rounded text-[10px] font-mono whitespace-nowrap border cursor-pointer transition ${
+                                presetGroupFilter === grp
+                                  ? 'bg-amber-500/25 text-amber-200 border-amber-400 font-bold'
+                                  : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
+                              }`}
+                            >
+                              {grp}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                          {filteredAndSortedPresets.map((preset) => {
                             const sumKcal = preset.items.reduce((s, i) => s + Number(i.kcal || 0), 0);
                             const sumP = preset.items.reduce((s, i) => s + Number(i.protein || 0), 0);
+                            const isEditing = editingPresetId === preset.id && presetEditDraft;
+
+                            if (isEditing) {
+                              const draftK = presetEditDraft.items.reduce((s, i) => s + Number(i.kcal || 0), 0);
+                              const draftP = presetEditDraft.items.reduce((s, i) => s + Number(i.protein || 0), 0);
+                              const addPool = presetAddSearch.trim()
+                                ? masterDb.filter(db => db.name.toLowerCase().includes(presetAddSearch.trim().toLowerCase()) || (db.rowId || '').toLowerCase().includes(presetAddSearch.trim().toLowerCase())).slice(0, 5)
+                                : [];
+                              return (
+                                <div key={preset.id} className="bg-slate-950 border border-amber-400/60 rounded-lg p-2.5 space-y-2 text-xs">
+                                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                                    <input
+                                      type="text"
+                                      value={presetEditDraft.name}
+                                      onChange={(e) => setPresetEditDraft(d => ({ ...d, name: e.target.value }))}
+                                      className="sm:col-span-2 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-white font-semibold"
+                                      placeholder="Preset Name"
+                                    />
+                                    <select
+                                      value={PRESET_GROUPS.includes(presetEditDraft.group) ? presetEditDraft.group : '__custom__'}
+                                      onChange={(e) => {
+                                        if (e.target.value === '__custom__') {
+                                          const g = prompt('Enter custom group name:', presetEditDraft.group || '');
+                                          if (g && g.trim()) setPresetEditDraft(d => ({ ...d, group: g.trim() }));
+                                        } else {
+                                          setPresetEditDraft(d => ({ ...d, group: e.target.value }));
+                                        }
+                                      }}
+                                      className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-amber-200"
+                                    >
+                                      {PRESET_GROUPS.map(g => <option key={g} value={g}>{g}</option>)}
+                                      {!PRESET_GROUPS.includes(presetEditDraft.group) && (
+                                        <option value="__custom__">{presetEditDraft.group}</option>
+                                      )}
+                                      <option value="__custom__">+ Custom Group...</option>
+                                    </select>
+                                  </div>
+
+                                  <div className="space-y-1">
+                                    {presetEditDraft.items.map((it, idx) => (
+                                      <div key={idx} className="flex items-center justify-between gap-1.5 bg-slate-900/70 border border-slate-800 rounded px-2 py-1">
+                                        <span className="truncate text-[11px] text-slate-200 flex-1">{it.name}</span>
+                                        <div className="flex items-center gap-1 shrink-0">
+                                          <input
+                                            type="number"
+                                            step={it.units !== undefined || it.isUnit ? '0.5' : '1'}
+                                            value={it._draftQty !== undefined ? it._draftQty : (it.units !== undefined ? it.units : (it.massG ?? ''))}
+                                            onChange={(e) => handleRescalePresetDraftItem(idx, e.target.value)}
+                                            className="w-14 bg-slate-950 border border-slate-700 rounded px-1 py-0.5 text-center font-mono text-[11px] text-emerald-300"
+                                          />
+                                          <span className="text-[10px] font-mono text-slate-400">{it.units !== undefined || it.isUnit ? 'pc' : 'g'}</span>
+                                          <button
+                                            type="button"
+                                            onClick={() => setPresetEditDraft(d => ({ ...d, items: d.items.filter((_, k) => k !== idx) }))}
+                                            className="text-slate-500 hover:text-rose-400 px-1 cursor-pointer"
+                                            title="Remove item from preset"
+                                          >
+                                            ✕
+                                          </button>
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+
+                                  {/* Append Master DB Item to Preset */}
+                                  <div className="space-y-1">
+                                    <input
+                                      type="text"
+                                      value={presetAddSearch}
+                                      onChange={(e) => setPresetAddSearch(e.target.value)}
+                                      placeholder="+ Search Master DB to add an item..."
+                                      className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200"
+                                    />
+                                    {addPool.length > 0 && (
+                                      <div className="border border-slate-800 rounded bg-slate-900 divide-y divide-slate-800">
+                                        {addPool.map(dbIt => (
+                                          <button
+                                            key={dbIt.id}
+                                            type="button"
+                                            onClick={() => handleAppendDbItemToPresetDraft(dbIt)}
+                                            className="w-full text-left px-2 py-1 text-[11px] text-emerald-300 hover:bg-slate-800 flex justify-between cursor-pointer"
+                                          >
+                                            <span className="truncate">+ {dbIt.name}</span>
+                                            <span className="font-mono text-[10px] text-slate-400 shrink-0">{dbIt.kcal} kcal</span>
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center justify-between pt-1 border-t border-slate-800">
+                                    <span className="text-[10px] font-mono text-amber-300">
+                                      Total: {draftK.toFixed(1)} kcal • {draftP.toFixed(1)}g P
+                                    </span>
+                                    <div className="flex gap-1.5 font-mono text-[11px]">
+                                      <button
+                                        type="button"
+                                        onClick={() => { setEditingPresetId(null); setPresetEditDraft(null); }}
+                                        className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={handleSavePresetDraft}
+                                        className="px-2.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
+                                      >
+                                        ✓ Save
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            }
+
                             return (
                               <div key={preset.id} className="flex items-center justify-between gap-2 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs">
-                                <div className="truncate">
-                                  <div className="font-semibold text-amber-200 truncate">{preset.name}</div>
+                                <div className="truncate min-w-0">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-semibold text-amber-200 truncate">{preset.name}</span>
+                                    {preset.group && preset.group !== 'General' && (
+                                      <span className="px-1.5 py-0.2 rounded bg-slate-900 border border-slate-700 text-[9px] font-mono text-slate-400 shrink-0">
+                                        {preset.group}
+                                      </span>
+                                    )}
+                                  </div>
                                   <div className="text-[10px] font-mono text-slate-400">
                                     {preset.items.length} items • {sumKcal.toFixed(1)} kcal • {sumP.toFixed(1)}g P
                                   </div>
                                 </div>
-                                <div className="flex items-center gap-1.5 shrink-0">
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditPreset(preset)}
+                                    className="px-1.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-sky-300 border border-slate-700 text-[10px] cursor-pointer"
+                                    title="Edit preset name, group, or items"
+                                  >
+                                    ✎
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -3670,6 +4186,11 @@ ${trailingRows}
                               </div>
                             );
                           })}
+                          {filteredAndSortedPresets.length === 0 && (
+                            <div className="text-center text-[11px] text-slate-500 italic py-2">
+                              No presets match this filter.
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
@@ -4095,10 +4616,40 @@ ${trailingRows}
                               );
                             })()}
 
-                            {/* v6.0 HOUSEHOLD MEASURES ENGINE (Katori / Glass / Spoon / Piece) */}
+                            {/* v6.3 HOUSEHOLD MEASURES ENGINE (Bowl / Glass / Flatbread / Slice) */}
                             {(() => {
                               const hPresets = getHouseholdPresetsForItem(selectedDbItem, householdSizes);
                               const activePresetObj = hPresets.find(p => p.id === activeHouseholdId) || null;
+                              const vesselScope = getVesselScopeForItem(selectedDbItem);
+                              const scopeFields = vesselScope === 'bowl'
+                                ? [
+                                    { k: 'smallBowl', l: 'Small Bowl (g)' },
+                                    { k: 'mediumBowl', l: 'Medium Bowl (g)' },
+                                    { k: 'largeBowl', l: 'Large Bowl (g)' }
+                                  ]
+                                : vesselScope === 'glass'
+                                ? [
+                                    { k: 'cuttingCup', l: 'Cutting Cup (ml)' },
+                                    { k: 'smallGlass', l: 'Cup/Sm Glass (ml)' },
+                                    { k: 'regGlass', l: 'Reg Glass (ml)' },
+                                    { k: 'largeMug', l: 'Large Mug (ml)' }
+                                  ]
+                                : vesselScope === 'flatbread'
+                                ? [
+                                    { k: 'smallRoti', l: 'Sm Roti (g)' },
+                                    { k: 'regRoti', l: 'Reg Roti (g)' },
+                                    { k: 'largeRoti', l: 'Lg Roti (g)' },
+                                    { k: 'regParatha', l: 'Reg Paratha (g)' },
+                                    { k: 'pooriUnit', l: '1 Poori (g)' }
+                                  ]
+                                : [];
+                              const scopeLabel = vesselScope === 'bowl'
+                                ? '⚙ Edit Bowl Sizes'
+                                : vesselScope === 'glass'
+                                ? '⚙ Edit Cup/Glass Sizes'
+                                : vesselScope === 'flatbread'
+                                ? '⚙ Edit Roti/Paratha Sizes'
+                                : '';
                               return (
                                 <div className="space-y-2">
                                   <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -4106,13 +4657,15 @@ ${trailingRows}
                                       🥣 Household Measures {loggingMode === 'precision' ? '(Quick-Fill)' : ''}
                                     </span>
                                     <div className="flex items-center gap-2">
-                                      <button
-                                        type="button"
-                                        onClick={() => setShowCalibrateBowls(!showCalibrateBowls)}
-                                        className="text-[10px] font-mono text-sky-300 hover:text-white underline cursor-pointer"
-                                      >
-                                        {showCalibrateBowls ? 'Done Calibrating' : '⚙ Edit Katori/Cup Sizes'}
-                                      </button>
+                                      {vesselScope && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setShowCalibrateBowls(!showCalibrateBowls)}
+                                          className="text-[10px] font-mono text-sky-300 hover:text-white underline cursor-pointer"
+                                        >
+                                          {showCalibrateBowls ? 'Done Calibrating' : scopeLabel}
+                                        </button>
+                                      )}
                                       {loggingMode === 'casual' && (
                                         <button
                                           type="button"
@@ -4125,10 +4678,10 @@ ${trailingRows}
                                     </div>
                                   </div>
 
-                                  {showCalibrateBowls && (
+                                  {showCalibrateBowls && scopeFields.length > 0 && (
                                     <div className="bg-slate-900 border border-sky-500/40 rounded-lg p-2.5 space-y-2 text-[10px] font-mono">
                                       <div className="flex items-center justify-between text-sky-200 font-bold">
-                                        <span>Customize Kitchen Bowl, Cup &amp; Roti Sizes (g/ml)</span>
+                                        <span>Global Kitchen Sizes ({vesselScope === 'bowl' ? 'Bowls' : vesselScope === 'glass' ? 'Cups & Glasses' : 'Flatbreads'})</span>
                                         <button
                                           type="button"
                                           onClick={() => setHouseholdSizes(DEFAULT_HOUSEHOLD_SIZES)}
@@ -4138,22 +4691,12 @@ ${trailingRows}
                                         </button>
                                       </div>
                                       <div className="grid grid-cols-3 gap-1.5">
-                                        {[
-                                          { k: 'smallKatori', l: 'Sm Katori (g)' },
-                                          { k: 'mediumKatori', l: 'Med Katori (g)' },
-                                          { k: 'largeBowl', l: 'Lg Bowl (g)' },
-                                          { k: 'smallGlass', l: 'Cup/Sm Glass' },
-                                          { k: 'regGlass', l: 'Reg Glass (ml)' },
-                                          { k: 'largeMug', l: 'Lg Mug (ml)' },
-                                          { k: 'smallRoti', l: 'Sm Roti (g)' },
-                                          { k: 'regRoti', l: 'Reg Roti (g)' },
-                                          { k: 'largeRoti', l: 'Lg Roti (g)' }
-                                        ].map(f => (
+                                        {scopeFields.map(f => (
                                           <div key={f.k}>
                                             <label className="block text-[9px] text-slate-400">{f.l}</label>
                                             <input
                                               type="number"
-                                              value={householdSizes[f.k]}
+                                              value={householdSizes[f.k] ?? ''}
                                               onChange={(e) => setHouseholdSizes(prev => ({ ...prev, [f.k]: Number(e.target.value || 0) }))}
                                               className="w-full bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-white"
                                             />
@@ -4598,14 +5141,21 @@ ${trailingRows}
                                           </label>
                                         ))}
                                       </div>
-                                      <div className="flex items-center gap-2">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
                                         <input
                                           type="text"
                                           value={subsetPresetName}
                                           onChange={(e) => setSubsetPresetName(e.target.value)}
                                           placeholder="Preset name..."
-                                          className="flex-1 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-white"
+                                          className="flex-1 min-w-[140px] bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-white"
                                         />
+                                        <select
+                                          value={subsetPresetGroup}
+                                          onChange={(e) => setSubsetPresetGroup(e.target.value)}
+                                          className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-amber-200"
+                                        >
+                                          {PRESET_GROUPS.map(g => <option key={g} value={g}>{g}</option>)}
+                                        </select>
                                         <button
                                           type="button"
                                           onClick={() => handleCommitSubsetPreset(mw.id)}
